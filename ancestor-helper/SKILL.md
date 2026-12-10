@@ -18,17 +18,19 @@ You do the searching. The user does only what you cannot or may not do. **Answer
 
 **No research before this is settled.** One message, everything in it, in the user's language and as plainly as this. Leave out whatever the user or earlier research already answered:
 
-> **Before I start, five short questions. Answer briefly, or just write "standard".**
+> **Before I start, six short questions. Answer briefly, or just write "standard".**
 > 1. **Who are you looking for, and what do you know or have?** Tell me, or send pictures, documents, a tree file, a folder. *(Please no ID or bank papers. What you send goes to your AI provider.)*
 > 2. **How far?** The parents · *as far back as possible* · the whole family
 > 3. **What may I do?** *Search only where it is clearly allowed* (safe, but finds much less) · also archives that neither allow nor forbid it, and whole books there, up to 300 pages a day (finds more, but they could block your access)
 > 4. **How much do you want to do yourself?** Nothing at all · *a few clicks, and requests to offices only if nothing else works* · requests are fine
 > 5. **How weak may a clue be for me to follow it?** Only good ones · *also uncertain ones* · all, even very weak ones (takes longest, often leads nowhere)
+> 6. **Some big sites forbid programs like me** (for example FamilySearch, Ancestry, MyHeritage). *Leave them to you: I prepare the links* · you decide site by site whether I read there with your login (they may close your account)
 
-*Italics* are the standard. The answer holds for the whole research; **never ask these things again**. Save it: `setting scope question|siblings|family`; "how far" goes into the questions you create; `setting mode expert --user-said-yes` for archives that neither allow nor forbid it; `setting effort none|few`; `setting requests none|last|ok`; `setting leads good|fair|all`; whole books allowed: `setting pages_per_day 300 --user-said-yes`; then `setting setup done`. Until then the gate refuses.
+*Italics* are the standard. The answer holds for the whole research; **never ask these things again**. Save it: `setting scope question|siblings|family`; "how far" goes into the questions you create; `setting mode expert --user-said-yes` for archives that neither allow nor forbid it; `setting effort none|few`; `setting requests none|last|ok`; `setting leads good|fair|all`; `setting forbidden_sites never|ask` (`ask` needs `--user-said-yes`); whole books allowed: `setting pages_per_day 300 --user-said-yes`; then `setting setup done`. Until then the gate refuses.
 
 - `leads`: follow every clue of that grade by yourself (grades: "How good is a clue?" in `references/method.md`), strongest first, until they are used up or the time is over. Weaker ones: one line in the report, no question. **A weak clue is always called a hypothesis**, in the plan, the research book (`--note "Hypothesis: …"`) and the report, also when it fits well; it never becomes a fact or a link in the tree by being repeated.
 - `status` shows `ask_once`? The book is older than question 5. Ask it once, save it; until then work as with `fair`.
+- `forbidden_sites ask`: the user decides. See "Red sites" under the fixed rules. Not settled in an older book? It counts as `never`; do not raise it yourself, but when the user says it, save it.
 - `DAY_LIMIT`: never ask for more pages. Use another source; nothing left, report.
 - `effort none`: no hand rounds, no tasks, no requests. Say what is exhausted and go on by other ways.
 - `requests none`: never suggest, write or mention one.
@@ -56,7 +58,7 @@ Other settings, only when the user wants something different: `setting minutes 3
 Read `references/method.md` before the first search, `references/sources.md` before you look for new sources.
 
 0. `session` starts the search time. At `TIME_UP`, report.
-1. `done --question N`, `find …` and, if there are earlier notes, `notes FOLDER WORDS` (place in every spelling, film and file number, surname): what was searched already? Never repeat it. Do this **before you propose or open any book**. Two notes contradict each other? Open both; the detailed reading counts, not the to-do list.
+1. `done --question N`, `find …` and, if there are earlier notes, `notes FOLDER WORDS` (place in every spelling, film and file number, surname): what was searched already? Never repeat it. Also `books "PLACE"`: which books of this place are read, partly read or still missing? Do this **before you propose or open any book**. `notes` shows passages where all words stand together; its answer `with_all_words: 0` means only the nearest ones were found. Put words that belong together in quotes; `--any` widens the search. Two notes contradict each other? Open both; the detailed reading counts, not the to-do list.
 2. `family ID`: plan children and siblings along with the person. They often name the parents. Put a question on each one who is dead; leave out the others.
    **Who died or was born in the last 100 years or so:** online archives rarely hold it. Read "People of the last 100 years" in `references/method.md` and follow that order.
 3. `source-list "PLACE COUNTRY"` (country in English; also shows worldwide sources). If little or nothing fits, **find new sources yourself** (`references/sources.md`).
@@ -64,10 +66,10 @@ Read `references/method.md` before the first search, `references/sources.md` bef
    - `gate --source S --question N --method api|browser|computer`
    - `"ok": true`: open one page there, the way you asked for. Green: official interface (`api`) unless the source allows the browser. Yellow: visible browser or computer use, one tab per archive. Respect `robots.txt`.
    - refused: do **not** open it by any other route (web fetch, search cache, another address, another tool). Follow `instead` and go on elsewhere. Say in one sentence what does not work, why, and what you do instead.
-   - trouble: at once `blocked --source S --kind 429|403|captcha|ban|error` (429 = too many requests, add `--retry-after SECONDS` if the site says so; 403 and ban turn the site red; a 403 by accident: ask the user, `unblock`, read the terms, `source-light`). After the **user** solved a captcha: `captcha-solved --source S --user-said-yes`.
+   - trouble: at once `blocked --source S --kind 429|403|captcha|ban|error` (429 = too many requests, add `--retry-after SECONDS` if the site says so; 403 and ban turn the site red; a 403 by accident: ask the user, `unblock`, read the terms, `source-light`). After the **user** solved a captcha: `captcha-solved --source S --user-said-yes`. Did they say so for one browser only? Add `--browser helper` (your own) or `--browser own` (the user's everyday browser) here and to `gate` and `blocked`; it stays closed in the other one. A captcha in one browser is never a reason to try another by yourself.
    - first free try for many countries: `wikitree --question N --last NAME --first NAME --birth YYYY`. It asks the gate itself.
    - "one page" means one page load, one image or one interface request. **Reading a whole book?** `gate … --pages 20` (at most 50) gives that many pages of one book at once, counted against the day's limit; keep the pause between them, ask again for the next batch, stop at the first trouble. Never read on without it.
-5. `log --question N --source S --result … --years … --pages … --spellings … --link …` for every search, also without result: years or pages really read, spellings, result `found`, `not_found`, `unreadable` or `blocked`. "Could not open" is never "not there". Pages missing in the middle? See "Missing pages and hidden books" in `references/method.md`.
+5. `log --question N --source S --result … --years … --pages … --spellings … --link …` for every search, also without result: years or pages really read, spellings, result `found`, `not_found`, `unreadable` or `blocked`. "Could not open" is never "not there". **Read a book or register?** Add `--place … --faith … --record births|marriages|…` (in the user's language, always the same words) and `--complete` only if the named years were read from first to last page; otherwise `--missing "what is left"`. Found out that a book exists, or is not online? `book-add --place … --years … --state open|offline`. `book-state ID …` corrects it. Pages missing in the middle? See "Missing pages and hidden books" in `references/method.md`.
    Not a website? Log papers and relatives under "Family papers and relatives", web searches under "Public web search".
    `found` is only a record about the person or family. An office address or a hint where to look is not a find.
    Told to go on until the answer? Then work through the whole plan before you reply; an interim report is not a reply.
@@ -84,7 +86,7 @@ Not with `effort none`. Only for sources you may not search yourself. `handround
 
 ## 4. Report
 
-What was found (with link), what not, what is still unsure, the next step. Two or three sentences first, details after. `question-close N --answer …` when the user agrees (`question-reopen N --reason …` undoes it). Run `overview` after a round and tell the user where the file is; run `backup` at the end. If `status` shows a `reminder`, mention it once.
+What was found (with link), what not, what is still unsure, the next step. Two or three sentences first, details after. `question-close N --answer …` when the user agrees (`question-reopen N --reason …` undoes it). Run `overview` (it also lists the books) after a round and tell the user where the file is; run `backup` at the end. If `status` shows a `reminder`, mention it once.
 
 **Before you send it, check your answer:**
 - Does it bring the user nearer to the answer to *their* question? What did I find out that they did not know?
@@ -101,7 +103,7 @@ What was found (with link), what not, what is still unsure, the next step. Two o
 
 ## Fixed rules
 
-- **Red sites stay hand round**, also in expert mode and with the user's consent. Consent does not replace the site's permission. There is no switch.
+- **Red sites are hand round, unless the user decides otherwise.** Their terms forbid programs, and only the user can take that risk for their own account. Needs both: `setting forbidden_sites ask` and, for each site, a clear yes after you named the risk (account or internet address closed for good): `source-allow S --user-said-yes`. "Search everywhere" is not that yes; naming the site is ("search in FamilySearch, I am logged in"). Offer it only if the setting is `ask`, at most once per site. Then: visible browser, through the gate, slowly, only reading, no mass downloads. The site itself shuts you out (403, ban)? Over for good; neither you nor the user can switch that off. `source-revoke S` takes the yes back.
 - **Grey zone (yellow)** only with `setting mode expert --user-said-yes` (after a yes) and one confirmation per archive: say what is unclear and what can happen (account or internet address blocked), ask (once for all is enough), then `source-confirm S --user-said-yes` for each. Visible browser only.
 - Never pretend to be something else, never get around a block, a captcha or a wait. The user logs in and solves captchas; never ask for passwords.
 - `--user-said-yes` only after the user really said so, in this chat.
@@ -110,5 +112,5 @@ What was found (with link), what not, what is still unsure, the next step. Two o
 - **What the family says stands.** Save it as "told by family". A record that differs is put beside it, as a contradiction; never explain the family's word away, never turn a brother into an uncle because a name fits better. Only the user changes it.
 - Same name is not the same person: two independent matching details, or it stays a lead. Wrong things are marked (`refute person|relation|search ID --reason …`), never deleted.
 - Old handwriting: your reading is a proposal. The user confirms.
-- Rare commands (see `HELPER COMMAND --help`): `backups`, `restore`, `export`, `source-light`, `source-revoke`, `unblock`, `refute … --undo`.
+- Rare commands (see `HELPER COMMAND --help`): `backups`, `restore`, `export`, `source-light`, `source-revoke`, `book-set`, `unblock`, `refute … --undo`.
 - Restoring a backup, saving a tree file, publishing anything: ask first.

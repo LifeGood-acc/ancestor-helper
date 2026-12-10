@@ -747,7 +747,8 @@ class Notes(Base):
             with open(os.path.join(n, f), "w", encoding="utf-8") as h:
                 h.write(text)
         r = self.run_("notes", n, "musterdorf", "1234567")
-        self.assertEqual((r["total"], r["files_read"]), (2, 2))
+        self.assertEqual((r["total"], r["with_all_words"], r["files_read"]), (1, 1, 2))
+        self.assertEqual(self.run_("notes", n, "musterdorf", "1234567", "--any")["total"], 2)
         self.assertEqual((r["hits"][0]["file"], r["hits"][0]["line"]), (os.path.join("sub", "b.md"), 2))
         self.assertEqual(self.run_("notes", n, "nirgends")["total"], 0)
 
@@ -773,6 +774,266 @@ class Notes(Base):
     def test_bad_input(self):
         self.assertEqual(self.code("notes", os.path.join(self.t.name, "none"), "x"), "NO_FOLDER")
         self.assertEqual(self.code("notes", self.dir, "!!"), "NO_QUERY")
+
+    def write(self, name, text):
+        n = os.path.join(self.t.name, "notes")
+        os.makedirs(n, exist_ok=True)
+        with open(os.path.join(n, name), "w", encoding="utf-8") as h:
+            h.write(text)
+        return n
+
+    def test_far_apart_is_no_hit(self):
+        n = self.write("a.md", "Musterdorf " + "x " * 400 + "orthodox")
+        r = self.run_("notes", n, "Musterdorf", "orthodox")
+        self.assertEqual((r["with_all_words"], r["total"]), (0, 1))
+        n = self.write("b.md", "Musterdorf " + "x " * 400 + "Musterdorf 1898 orthodox")
+        r = self.run_("notes", n, "Musterdorf", "orthodox")
+        self.assertEqual((r["with_all_words"], r["hits"][0]["file"]), (1, "b.md"))
+
+    def test_heading_and_file_name_count(self):
+        n = self.write("musterdorf.md", "# A\n## Orthodox\n1898 gelesen\n# B\n1898 offen")
+        self.assertEqual([h["line"] for h in self.run_("notes", n, "musterdorf", "orthodox", "1898")["hits"]], [3])
+
+    def test_accents_and_copies(self):
+        n = self.write("a.md", "Lużan 1898")
+        self.write("b.md", "Lużan 1898")
+        r = self.run_("notes", n, "Luzan")
+        self.assertEqual((r["total"], r["with_all_words"], r["hits"][0]["also_in"]), (1, 2, 1))
+        n = self.write("c.md", "ЛУЖАНЫ Ґród")
+        self.assertEqual(self.run_("notes", n, "лужаны")["total"], 1)
+
+    def test_phrase(self):
+        n = self.write("a.md", "Nowak Anna\nAnna Nowak")
+        self.assertEqual([h["line"] for h in self.run_("notes", n, "Anna Nowak")["hits"]], [2])
+
+    def test_short_word_is_not_part_of_the_long_one(self):
+        n = self.write("a.md", "Janowski 1850")
+        self.assertEqual(self.run_("notes", n, "Jan", "Janowski")["with_all_words"], 0)
+        n = self.write("b.md", "Jan Janowski 1850")
+        self.assertEqual(self.run_("notes", n, "Jan", "Janowski")["hits"][0]["file"], "b.md")
+
+    def test_sentence_over_two_lines(self):
+        n = self.write("a.md", "Lużan wurde gelesen,\nAnna Muster fehlt.\n\nNowak\n- Beleg")
+        self.assertEqual([h["line"] for h in self.run_("notes", n, "Luzan", "Muster")["hits"]], [1])
+        self.assertEqual(self.run_("notes", n, "Nowak", "Beleg")["with_all_words"], 0)
+
+    def test_heading_is_shown(self):
+        n = self.write("a.md", "# Teststadt\n\n\nAnna Muster hier")
+        self.assertEqual(self.run_("notes", n, "Anna", "Teststadt")["hits"][0]["under"], "teststadt")
+
+
+class Captcha(Base):
+    def test_only_the_freed_browser(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        g = lambda *b: self.run_("gate", "--source", s, "--question", q, "--method", "browser", *b, ok=None)
+        own, helper = ("--browser", "own"), ("--browser", "helper")
+        self.run_("blocked", "--source", s, "--kind", "captcha", *helper)
+        for b in ((), own, helper):
+            self.assertEqual(g(*b)["code"], "PAUSED")
+        self.assertEqual(self.code("captcha-solved", "--source", s, *own), "ASK_USER")
+        self.run_("captcha-solved", "--source", s, *own, "--user-said-yes")
+        for b in ((), helper):
+            self.assertEqual((g(*b)["code"], g(*b)["free_browsers"]), ("PAUSED", ["own"]))
+        self.assertTrue(g(*own)["ok"])
+        self.later(seconds=10)
+        self.run_("blocked", "--source", s, "--kind", "captcha", *helper)      # again in the other one: own stays free
+        self.assertTrue(g(*own)["ok"])
+        self.later(seconds=10)
+        self.run_("blocked", "--source", s, "--kind", "captcha", *own)
+        self.assertEqual(g(*own)["code"], "PAUSED")
+        self.run_("captcha-solved", "--source", s, *own, "--user-said-yes")
+        self.run_("blocked", "--source", s, "--kind", "captcha")                # unnamed closes all
+        self.assertEqual(g(*own)["code"], "PAUSED")
+        self.run_("captcha-solved", "--source", s, "--user-said-yes")
+        self.assertTrue(g()["ok"])
+
+    def test_other_blocks_hold_in_every_browser(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("blocked", "--source", s, "--kind", "captcha")
+        self.run_("captcha-solved", "--source", s, "--browser", "own", "--user-said-yes")
+        self.run_("blocked", "--source", s, "--kind", "403", "--browser", "helper")
+        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--browser", "own", ok=None)["code"], "RED")
+
+    def test_lock_of_an_older_book(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("blocked", "--source", s, "--kind", "captcha")
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        db.execute("UPDATE host SET captcha='2026-12-10T12:00:00' WHERE captcha IS NOT NULL"); db.commit(); db.close()
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+        self.run_("captcha-solved", "--source", s, "--browser", "own", "--user-said-yes")
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+
+
+class RedSites(Base):
+    FS = 5
+
+    def ready(self):
+        q = self.case()
+        self.run_("setting", "forbidden_sites", "ask", "--user-said-yes")
+        self.run_("source-allow", self.FS, "--user-said-yes")
+        return q
+
+    def test_needs_both_words_of_the_user(self):
+        q = self.case()
+        self.assertEqual(self.code("source-allow", self.FS, "--user-said-yes"), "ASK_USER")
+        self.assertEqual(self.code("setting", "forbidden_sites", "ask"), "ASK_USER")
+        self.run_("setting", "forbidden_sites", "ask", "--user-said-yes")
+        self.assertEqual(self.gate(self.FS, q)["code"], "RED")
+        self.assertEqual(self.code("source-allow", self.FS), "ASK_USER")
+        self.assertEqual(self.gate(self.FS, q)["code"], "RED")
+        self.run_("source-allow", self.FS, "--user-said-yes")
+        self.assertEqual(self.gate(self.FS, q, "api")["code"], "BROWSER_ONLY")
+        self.assertTrue(self.gate(self.FS, q)["ok"])
+        self.later(seconds=10)
+        self.assertEqual(self.gate(6, q)["code"], "RED")        # only the one site
+
+    def test_taken_back(self):
+        for undo in (("source-revoke", self.FS), ("setting", "forbidden_sites", "never")):
+            q = self.ready()
+            self.run_(*undo)
+            self.assertEqual(self.gate(self.FS, q)["code"], "RED")
+
+    def test_never_forgets_every_yes(self):
+        q = self.ready()
+        self.run_("setting", "forbidden_sites", "never")
+        self.run_("setting", "forbidden_sites", "ask", "--user-said-yes")
+        self.assertEqual(self.gate(self.FS, q)["code"], "RED")
+
+    def test_shut_out_is_final(self):
+        for kind in ("403", "ban"):
+            q = self.ready() if kind == "403" else q
+            self.run_("blocked", "--source", self.FS, "--kind", kind)
+            self.assertEqual(self.gate(self.FS, q)["code"], "RED")
+            self.assertEqual(self.code("source-allow", self.FS, "--user-said-yes"), "RED")
+            self.assertEqual(self.code("unblock", "--source", self.FS, "--reason", "x", "--user-said-yes"), "RED")
+
+    def test_captcha_and_limits_hold(self):
+        q = self.ready()
+        self.run_("setting", "pages_per_day", 1)
+        self.assertTrue(self.gate(self.FS, q)["ok"])
+        self.later(seconds=10)
+        self.assertEqual(self.gate(self.FS, q)["code"], "DAY_LIMIT")
+        self.run_("blocked", "--source", self.FS, "--kind", "captcha")
+        self.assertEqual(self.gate(self.FS, q)["code"], "PAUSED")
+
+    def test_living_people_stay_out(self):
+        self.ready()
+        self.assertEqual(self.gate(self.FS, self.case("1990"))["code"], "LIVING")
+
+    def test_restore_forgets_it(self):
+        q = self.ready()
+        self.run_("backup")
+        self.run_("restore", next(f for f in os.listdir(os.path.join(self.dir, "backups")) if f.startswith("manual")), "--user-said-yes")
+        self.assertEqual(self.gate(self.FS, q)["code"], "RED")
+
+    def test_only_red(self):
+        self.assertEqual(self.code("source-allow", self.yellow(), "--user-said-yes"), "NOT_RED")
+
+
+class Books(Base):
+    def log(self, *a, result="not_found", place="Musterdorf", years="1898", **k):
+        return self.run_("log", "--question", self.q, "--source", 2, "--result", result, "--years", years, "--place", place, "--faith", "kath.", "--record", "Taufen", *a, **k)
+
+    def setUp(self):
+        super().setUp()
+        self.q = self.case()
+
+    def states(self, *a):
+        return [(b["place"], b["years"], b["state"]) for b in self.run_("books", *a)["books"]]
+
+    def test_from_missing_to_read(self):
+        self.run_("book-add", "--place", "Musterdorf", "--faith", "kath.", "--record", "Taufen", "--years", "1898")
+        self.assertEqual(self.states(), [("Musterdorf", "1898", "open")])
+        self.log("--pages", "1-3", "--missing", "ab Mai")
+        b = self.run_("books")
+        self.assertEqual((b["books"][0]["state"], b["books"][0]["missing"], b["total"]), ("partly", "ab Mai", 1))
+        self.log("--complete")
+        self.log("--pages", "9", result="unreadable")            # later trouble does not unread it
+        b = self.run_("books")
+        self.assertEqual((b["books"][0]["state"], "missing" in b["books"][0], b["total"]), ("read", False, 1))
+
+    def test_spelling_is_one_place(self):
+        self.log(place="Lużan", years="1898-1900"); self.log("--pages", "x", place="LUZAN", years="1898 – 1900")
+        self.assertEqual(self.run_("books", "luzan")["total"], 1)
+
+    def test_filter_and_order(self):
+        for p, y in (("B", "1898"), ("A", "1899"), ("A", "1898")):
+            self.log(place=p, years=y)
+        self.run_("book-add", "--place", "C", "--state", "offline")
+        self.assertEqual([x[:2] for x in self.states("--state", "partly")], [("A", "1898"), ("A", "1899"), ("B", "1898")])
+        self.assertEqual(self.run_("books")["counts"]["offline"], 1)
+
+    def test_wrong_reading_opens_it_again(self):
+        i = self.log("--complete")["id"]
+        self.run_("refute", "search", i, "--reason", "wrong page")
+        self.assertEqual(self.states()[0][2], "open")
+        self.log("--pages", "1")
+        self.assertEqual(self.states()[0][2], "partly")
+
+    def test_needs_a_place(self):
+        self.assertEqual(self.code("log", "--question", self.q, "--source", 2, "--result", "not_found", "--years", "1898", "--faith", "x"), "NO_PLACE")
+        self.assertEqual(self.run_("status")["searches"], 0)
+        self.assertEqual(self.code("book-add", "--place", "!!"), "NO_PLACE")
+        self.assertEqual(self.code("book-add", "--place", "A", "--link", "javascript:x"), "BAD_URL")
+        self.assertEqual(self.code("book-add", "--place", "A", "--search", "99"), "NOT_FOUND")
+
+    def test_failed_log_leaves_nothing(self):
+        self.log("--missing", "x" * 301, ok=False)
+        self.assertEqual((self.run_("status")["searches"], self.run_("books")["total"]), (0, 0))
+
+    def test_older_book_gets_the_table(self):
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        db.execute("DROP TABLE book"); db.commit(); db.close()
+        self.assertEqual(self.run_("books")["total"], 0)
+        self.log()
+        self.assertEqual(self.run_("books")["total"], 1)
+
+    def test_read_needs_years(self):
+        self.assertEqual(self.code("log", "--question", self.q, "--source", 2, "--result", "found", "--link", "https://e.example/", "--place", "A", "--complete"), "NO_SCOPE")
+        self.assertEqual(self.code("log", "--question", self.q, "--source", 2, "--result", "not_found", "--years", "1", "--place", "A", "--complete", "--missing", "x"), "BAD_VALUE")
+        self.assertEqual(self.code("book-add", "--place", "A", "--state", "read"), "NO_SCOPE")
+
+    def test_gap_found_later(self):
+        self.log("--complete")
+        self.log("--pages", "5", "--missing", "Blatt 7")
+        self.assertEqual((self.states()[0][2], self.run_("books")["books"][0]["missing"]), ("partly", "Blatt 7"))
+
+    def test_untagged_count(self):
+        for i in range(3):
+            self.log("--pages", i)
+        self.run_("log", "--question", self.q, "--source", 2, "--result", "not_found", "--years", "1850")
+        self.assertEqual(self.run_("books")["searches_without_book"], 1)
+
+    def test_bad_corrections(self):
+        self.log(); self.log(years="1899")
+        self.assertEqual(self.code("book-set", 1, "--field", "place", "--value", "!!", "--reason", "r"), "BAD_VALUE")
+        self.assertEqual(self.code("book-set", 1, "--field", "missing", "--value", "x" * 301, "--reason", "r"), "TOO_LONG")
+        self.assertEqual(self.code("book-set", 2, "--field", "years", "--value", "1898", "--reason", "r"), "EXISTS")
+
+    @unittest.skipIf(os.name == "nt" or hasattr(os, "geteuid") and os.geteuid() == 0, "needs file rights")
+    def test_write_protected_old_book(self):
+        f = os.path.join(self.dir, "research.db")
+        db = sqlite3.connect(f); db.execute("DROP TABLE book"); db.commit(); db.close()
+        os.chmod(f, 0o400); os.chmod(self.dir, 0o500)
+        try:
+            self.assertEqual(self.run_("books")["total"], 0)
+        finally:
+            os.chmod(self.dir, 0o700); os.chmod(f, 0o600)
+
+    def test_export(self):
+        self.log()
+        self.assertIn(os.path.join(self.dir, "export", "book.csv"), self.run_("export")["files"])
+
+    def test_correct_by_hand(self):
+        self.log()
+        self.run_("book-state", 1, "read", "--reason", "r"); self.run_("book-set", 1, "--field", "place", "--value", "X", "--reason", "r")
+        self.assertEqual(self.states(), [("X", "1898", "read")])
+
+    def test_overview_shows_books_safely(self):
+        self.log("--missing", "<b>x")
+        with open(self.run_("overview")["file"], encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("Musterdorf", page); self.assertNotIn("<b>x", page)
 
 
 if __name__ == "__main__":

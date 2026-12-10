@@ -1,6 +1,6 @@
 # Ahnenhelfer (Ancestor Helper)
 
-Ein Skill, der für jeden Nutzer nach Vorfahren sucht, in jeder Sprache und für jedes Land. Version 0.1.0, Vorabfassung, nicht veröffentlicht.
+Ein Skill, der für jeden Nutzer nach Vorfahren sucht, in jeder Sprache und für jedes Land. Version 0.2.0, Vorabfassung, nicht veröffentlicht.
 
 ## Ausprobieren ohne Installation
 
@@ -19,7 +19,7 @@ Den Text unter der Linie in [try-it.md](ancestor-helper/references/try-it.md) in
 | Standard | erlaubte Archive |
 | Experte | dazu Grauzonen, je Archiv nach Bestätigung |
 
-FamilySearch, MyHeritage, Ancestry, Geni und Matricula bleiben immer Handarbeit: Der Helfer gibt vorbereitete Links.
+FamilySearch, MyHeritage, Ancestry, Geni und Matricula verbieten Programme. Normal bleibt das Handarbeit: Der Helfer gibt vorbereitete Links. Der Nutzer kann je Seite selbst anders entscheiden und trägt dann das Risiko einer Kontosperre. Sperrt eine Seite den Helfer aus, ist dort Schluss.
 
 **Grenze:** Das Skript prüft die Regeln vor jedem Seitenaufruf, kann eine KI aber nicht technisch daran hindern, es zu übergehen.
 
