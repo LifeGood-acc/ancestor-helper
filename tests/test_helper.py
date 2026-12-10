@@ -1,0 +1,779 @@
+"""Run: python3 -I -B tests/test_helper.py   (invented people only, no network)"""
+from pathlib import Path
+import contextlib, datetime as dt, importlib.util, io, json, multiprocessing, os, sqlite3, subprocess, sys, tempfile, unittest
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "ancestor-helper", "scripts", "helper.py")
+spec = importlib.util.spec_from_file_location("helper", SCRIPT)
+H = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(H)
+REAL = H.http_json
+T0 = dt.datetime(2026, 12, 10, 12, 0, 0)
+
+
+def writer(args):
+    folder, n = args
+    return sum(subprocess.run([sys.executable, "-I", SCRIPT, "--dir", folder, "person-add", "--name", f"W{n}-{i}", "--origin", "t"],
+                              capture_output=True).returncode == 0 for i in range(10))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.dir = os.path.join(self.t.name, "b")
+        self.clock = T0
+        H.now = lambda: self.clock
+        self.run_("init")
+        self.run_("setting", "leads", "fair")
+        self.run_("setting", "setup", "done")
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def run_(self, *a, ok=True):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            H.main(["--dir", self.dir, *map(str, a)])
+        r = json.loads(out.getvalue())
+        if ok is not None:
+            self.assertEqual(r["ok"], ok, r)
+        return r
+
+    def code(self, *a):
+        return self.run_(*a, ok=False)["code"]
+
+    def later(self, **k):
+        self.clock += dt.timedelta(**k)
+
+    def case(self, birth="1850"):
+        p = self.run_("person-add", "--name", "Anna Muster", "--origin", "user", "--birth", birth)["id"]
+        return self.run_("question-add", "--person", p, "--text", "parents?")["id"]
+
+    def yellow(self, url="https://archive.example/x"):
+        return self.run_("source-add", "--name", "Y", "--url", url, "--light", "yellow", "--evidence", "terms not readable")["id"]
+
+    def gate(self, s, q, m="browser"):
+        return self.run_("gate", "--source", s, "--question", q, "--method", m, ok=None)
+
+    def expert(self, s):
+        self.run_("setting", "mode", "expert", "--user-said-yes")
+        self.run_("source-confirm", s, "--user-said-yes")
+
+
+class Gate(Base):
+    def test_red_never(self):
+        q = self.case()
+        self.run_("setting", "mode", "expert", "--user-said-yes")
+        for i, host in enumerate(("www.familysearch.org", "ancestors.familysearch.org", "www.ancestry.de", "www.ancestry.co.uk", "search.ancestry.com", "myheritage.at", "www.geni.com", "data.matricula-online.eu", "FAMILYSEARCH.ORG.", "familysearch.org:443")):
+            s = self.run_("source-add", "--name", "x", "--url", f"https://{host}/p{i}", "--light", "green", "--evidence", "https://e.example/", "--terms-read")
+            self.assertEqual(s["light"], "red", host)
+            self.run_("source-light", s["id"], "green", "--evidence", "https://e.example/", "--terms-read", "--user-said-yes")
+            for m in ("api", "browser", "computer"):
+                self.assertEqual(self.gate(s["id"], q, m)["code"], "RED", host)
+            self.assertEqual(self.code("source-confirm", s["id"], "--user-said-yes"), "NOT_YELLOW")
+
+    def test_yellow_steps(self):
+        q, s = self.case(), self.yellow()
+        self.assertEqual(self.gate(s, q)["code"], "EXPERT_ONLY")
+        self.run_("setting", "mode", "expert", "--user-said-yes")
+        self.assertEqual(self.gate(s, q)["code"], "CONFIRM")
+        self.assertEqual(self.code("source-confirm", s), "ASK_USER")
+        self.run_("source-confirm", s, "--user-said-yes")
+        self.assertEqual(self.gate(s, q, "api")["code"], "BROWSER_ONLY")
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.assertEqual(self.gate(s, q)["code"], "WAIT")
+        self.later(seconds=10)
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.run_("source-revoke", s)
+        self.later(seconds=10)
+        self.assertEqual(self.gate(s, q)["code"], "CONFIRM")
+
+    def test_unknown_and_recheck(self):
+        q = self.case()
+        u = self.run_("source-add", "--name", "U", "--url", "https://u.example/")["id"]
+        self.assertEqual(self.gate(u, q)["code"], "UNKNOWN")
+        s = self.yellow(); self.expert(s)
+        self.later(days=31)
+        self.assertEqual(self.gate(s, q)["code"], "RECHECK")
+
+    def test_same_site_shares_limits(self):
+        q, a, b = self.case(), self.yellow(), self.yellow("https://archive.example/other")
+        self.expert(a); self.expert(b)
+        self.assertTrue(self.gate(a, q)["ok"])
+        self.assertEqual(self.gate(b, q)["code"], "WAIT")
+        self.run_("blocked", "--source", a, "--kind", "403")
+        self.later(days=1)
+        self.assertEqual(self.gate(b, q)["code"], "RED")
+
+    def test_day_limit(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("setting", "pages_per_day", 3)
+        for _ in range(3):
+            self.assertTrue(self.gate(s, q)["ok"]); self.later(seconds=10)
+        self.assertEqual(self.gate(s, q)["code"], "DAY_LIMIT")
+        self.later(days=1)
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_429(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.assertEqual(self.run_("blocked", "--source", s, "--kind", "429")["until"], "2026-12-10T12:30:00")
+        self.later(minutes=5)
+        self.run_("blocked", "--source", s, "--kind", "error")      # must not shorten the pause
+        self.later(minutes=20)
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+        self.later(minutes=6)
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.assertEqual(self.run_("blocked", "--source", s, "--kind", "429")["until"], "2026-12-11T00:00:00")
+        self.assertEqual(self.run_("blocked", "--source", s, "--kind", "429", "--retry-after", 172800)["until"][:10], "2026-12-12")
+
+    def test_captcha(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("blocked", "--source", s, "--kind", "captcha")
+        self.later(days=3)
+        self.run_("source-light", s, "yellow", "--evidence", "terms not readable")
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+        self.assertEqual(self.code("captcha-solved", "--source", s), "ASK_USER")
+        self.run_("captcha-solved", "--source", s, "--user-said-yes")
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_living(self):
+        for birth in ("1950", "", "unknown", "BET 1900 AND 1932", "1932", "AFT 1880", "1800s", "1445 AH", "@#DHEBREW@ 1800", "<1800", "nach 1800"):
+            q = self.case(birth)
+            s = self.yellow(); self.expert(s)
+            self.assertEqual(self.gate(s, q)["code"], "LIVING", birth)
+            self.assertEqual(self.code("handround", "--question", q, "--sources", s), "LIVING")
+        p = self.run_("person-add", "--name", "D", "--origin", "user", "--birth", "1950", "--deceased", "--user-said-yes")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "x")["id"]
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_normal_dates(self):
+        for d in ("Sept 1850", "3 März 1850", "janvier 1850", "b. 1850", "geb. 1850", "1850 or 1851", "FROM 1850 TO 1860", "@#DJULIAN@ 3 MAR 1700", "AD 1850", "05.03.1850", "1850-03-05", "c. 1850", "~1850", "1905 (Meiji 38)"):
+            self.assertTrue(H.year_max(d), d)
+        for d in ("FROM 1850", "AFT 1850", "1850+", "Muharram 1850"):
+            self.assertIsNone(H.year_max(d), d)
+
+    def test_user_says_alive(self):
+        q, s = self.case("1925"), self.yellow(); self.expert(s)
+        self.run_("person-set", 1, "--field", "deceased", "--value", "-1", "--reason", "alive")
+        self.assertEqual(self.gate(s, q)["code"], "LIVING")
+        self.assertEqual(self.code("person-set", 1, "--field", "deceased", "--value", "0", "--reason", "x"), "ASK_USER")
+
+    def test_recheck_keeps_methods(self):
+        q = self.case()
+        s = self.run_("source-add", "--name", "g", "--url", "https://g.example/", "--light", "green", "--evidence", "https://e.example/", "--terms-read", "--methods", "browser")["id"]
+        self.run_("source-light", s, "green", "--evidence", "https://e.example/", "--terms-read")
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_other_version(self):
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        db.execute("PRAGMA user_version=9"); db.commit(); db.close()
+        self.assertEqual(self.code("status"), "OTHER_VERSION")
+
+    def test_release(self):
+        q, s = self.case("1950"), self.yellow(); self.expert(s)
+        self.assertEqual(self.code("release", 1, "--reason", "only clue"), "ASK_USER")
+        self.run_("release", 1, "--reason", "only clue", "--user-said-yes")
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.assertEqual(self.run_("find", "anna muster")["hits"][0]["birth"], "1950")
+        self.assertNotIn("Anna", Path(self.run_("overview")["file"]).read_text("utf-8"))
+        self.assertNotIn("Anna", Path(self.run_("export")["files"][0]).read_text("utf-8-sig"))
+        self.run_("release", 1, "--reason", "changed mind", "--undo")
+        self.later(seconds=10)
+        self.assertEqual(self.gate(s, q)["code"], "LIVING")
+        self.run_("person-set", 1, "--field", "birth", "--value", "2015", "--reason", "x")
+        self.assertEqual(self.code("release", 1, "--reason", "x", "--user-said-yes"), "MINOR")
+        self.run_("person-set", 1, "--field", "deceased", "--value", "-1", "--reason", "x")
+        self.assertEqual(self.code("release", 1, "--reason", "x", "--user-said-yes"), "ALIVE")
+
+    def test_95_years(self):
+        for birth, alive in (("1931", False), ("1930", False), ("1932", True)):
+            self.assertEqual(H.may_be_living(dict(deceased=0, birth=birth, death=None)), alive)
+
+    def test_pause_floor(self):
+        self.assertEqual(self.code("setting", "delay_seconds", 1), "BAD_VALUE")
+
+
+class Log(Base):
+    def test_duplicates(self):
+        q, s = self.case(), self.yellow()
+        for i in range(20):
+            args = ("log", "--question", q, "--source", s, "--result", "not_found", "--years", f"18{i:02}", "--spellings", "Muster, Mustr")
+            self.run_(*args)
+            args = args[:-1] + ("mustr;MUSTER",)
+            self.assertEqual(self.code(*args), "DUPLICATE")
+        self.run_(*args, "--again", "new scan")
+        self.run_("log", "--question", q, "--source", s, "--result", "unreadable", "--pages", "9")
+        self.run_("log", "--question", q, "--source", s, "--result", "not_found", "--pages", "9")
+
+    def test_proof(self):
+        q, s = self.case(), self.yellow()
+        base = ("log", "--question", q, "--source", s)
+        self.assertEqual(self.code(*base, "--result", "found", "--note", "trust me"), "NO_PROOF")
+        self.assertEqual(self.code(*base, "--result", "not_found"), "NO_SCOPE")
+        self.assertEqual(self.code(*base, "--result", "found", "--link", "javascript:alert(1)"), "BAD_URL")
+        i = self.run_(*base, "--result", "found", "--link", "https://archive.example/p1")["id"]
+        self.assertEqual(self.run_("status")["leads"], 1)
+        self.assertEqual(self.code("confirm", i), "ASK_USER")
+        self.run_("confirm", i, "--user-said-yes")
+        self.assertEqual(self.run_("status")["confirmed"], 1)
+
+    def test_image_once(self):
+        q, s = self.case(), self.yellow()
+        p = os.path.join(self.t.name, "a.png")
+        Path(p).write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 50)
+        for page in "12":
+            self.run_("log", "--question", q, "--source", s, "--result", "found", "--pages", page, "--image", p)
+        self.assertEqual(len(os.listdir(os.path.join(self.dir, "evidence"))), 1)
+        Path(p).write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 1100000)
+        self.assertEqual(self.code("log", "--question", q, "--source", s, "--result", "found", "--image", p), "IMAGE_TOO_BIG")
+
+    def test_handround_five(self):
+        q = self.case()
+        ids = [self.run_("source-add", "--name", f"s{i}", "--url", f"https://s{i}.example/")["id"] for i in range(8)]
+        self.run_("log", "--question", q, "--source", ids[0], "--result", "not_found", "--years", "1850")
+        r = self.run_("handround", "--question", q, "--sources", *ids)
+        self.assertEqual(r["links"][0]["read_before"][0]["years"], "1850")
+        self.assertEqual((len(r["links"]), r["left_out"], r["links"][0]["source"]), (5, 3, ids[0]))
+
+    def test_limits_and_history(self):
+        q = self.case()
+        self.assertEqual(self.code("person-set", 1, "--field", "note", "--value", "x" * 301, "--reason", "t"), "TOO_LONG")
+        self.run_("person-set", 1, "--field", "birth", "--value", "1851", "--reason", "read again")
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        self.assertEqual(db.execute("SELECT old,reason FROM history WHERE field='birth'").fetchone(), ("1850", "read again"))
+        db.close()
+        self.assertEqual(self.code("relate", "parent", 1, 1, "--origin", "x"), "SAME_PERSON")
+        b = self.run_("person-add", "--name", "B", "--origin", "x")["id"]
+        self.run_("relate", "parent", 1, b, "--origin", "x")
+        self.assertEqual(self.code("relate", "parent", b, 1, "--origin", "x"), "CIRCLE")
+
+    def test_output_small(self):
+        for i in range(30):
+            self.run_("person-add", "--name", f"Same {i}", "--origin", "t")
+        r = self.run_("find", "same")
+        self.assertEqual((r["total"], len(r["hits"])), (30, 20))
+
+    def test_overview_escapes_and_stays_short(self):
+        for i in range(30):
+            p = self.run_("person-add", "--name", f"<script>{i}", "--origin", "t", "--birth", "1800")["id"]
+            self.run_("question-add", "--person", p, "--text", f"<img src=x>{i}")
+        page = Path(self.run_("overview")["file"]).read_text("utf-8")
+        self.assertNotIn("<script", page); self.assertNotIn("<img", page); self.assertLess(len(page), 4000)
+
+    def test_csv_formula(self):
+        self.run_("person-add", "--name", "=HYPERLINK(1)", "--origin", "t", "--birth", "1800")
+        files = self.run_("export")["files"]
+        self.assertIn("'=HYPERLINK", Path(files[0]).read_text("utf-8-sig"))
+
+
+class Files(Base):
+    def test_prune(self):
+        days = [(dt.date(2026, 12, 10) - dt.timedelta(days=i)).isoformat() for i in range(800)]
+        left = sorted(set(days) - set(H.prune(days)), reverse=True)
+        self.assertEqual(left[:7], days[:7])
+        self.assertLessEqual(len(left), 23)
+        self.assertEqual(len({d[:7] for d in left}), 12)
+
+    def test_backup_restore(self):
+        self.case()
+        self.run_("backup")
+        name = [b for b in self.run_("backups")["backups"] if b.startswith("manual")][0]
+        self.run_("person-add", "--name", "later", "--origin", "t")
+        self.assertEqual(self.code("restore", name), "ASK_USER")
+        r = self.run_("restore", name, "--user-said-yes")
+        self.assertEqual(self.run_("find", "later")["total"], 0)
+        self.run_("restore", r["safety_copy"], "--user-said-yes")
+        self.assertEqual(self.run_("find", "later")["total"], 1)
+
+    def test_broken_backup_refused(self):
+        bad = os.path.join(self.dir, "backups", "manual-bad.db")
+        Path(bad).write_text("no database")
+        self.assertEqual(self.code("restore", "manual-bad.db", "--user-said-yes"), "BAD_BACKUP")
+
+    def test_two_writers(self):
+        with multiprocessing.get_context("spawn").Pool(6) as pool:
+            good = sum(pool.map(writer, [(self.dir, n) for n in range(6)]))
+        self.assertEqual(good, 60)
+        self.assertEqual(self.run_("status")["persons"], 60)
+
+    def test_interrupted_write(self):
+        with self.assertRaises(KeyboardInterrupt):
+            with H.Book(self.dir).write() as db:
+                H.add_person(db, "half", "t")
+                raise KeyboardInterrupt
+        self.assertEqual(self.run_("status")["persons"], 0)
+
+    def test_ten_thousand(self):
+        q, s = self.case(), self.yellow()
+        with H.Book(self.dir).write() as db:
+            db.executemany("INSERT INTO search(question,source,scope_key,years,result,at) VALUES(?,?,?,?,?,?)", [(q, s, f"y{i}", f"y{i}", "not_found", "x") for i in range(10000)])
+        self.assertEqual(self.run_("status")["searches"], 10000)
+        self.assertLess(len(json.dumps(self.run_("done", "--question", q))), 10000)
+
+    def test_gedcom(self):
+        p = os.path.join(self.t.name, "t.ged")
+        Path(p).write_bytes(("﻿0 HEAD\r\n1 CHAR UTF-8\r\n0 @I1@ INDI\r\n1 NAME Väinö /Mäkelä/\r\n1 BIRT\r\n2 DATE 3 MAR 1880\r\n2 PLAC Grünfeld, Württemberg\r\n"
+            "0 @I2@ INDI\r\n1 NAME Liv /Ing/\r\n1 BIRT\r\n2 DATE 1990\r\n2 PLAC Oslo\r\n0 @I3@ INDI\r\n1 NAME Dead /One/\r\n1 DEAT Y\r\n0 @F1@ FAM\r\n1 HUSB @I1@\r\n1 CHIL @I2@\r\n0 TRLR\r\n").encode())
+        self.assertEqual(self.run_("gedcom", p)["maybe_living"], 1)
+        self.assertEqual(self.run_("status")["persons"], 0)
+        for _ in range(2):
+            self.run_("gedcom", p, "--save")
+        self.assertEqual(self.run_("status")["persons"], 3)
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        self.assertEqual(db.execute("SELECT name,birth,birth_place,deceased FROM person ORDER BY id").fetchall(),
+                         [("Väinö Mäkelä", "3 MAR 1880", "Grünfeld, Württemberg", 0), ("Liv Ing", None, None, 0), ("Dead One", None, None, 1)])
+        self.assertEqual(db.execute("SELECT kind,a,b FROM relation").fetchall(), [("parent", 1, 2)])
+        db.close()
+        self.assertTrue(self.run_("family", 1)["children"][0]["maybe_living"])
+
+
+class Review(Base):
+    """One test per finding of the independent review."""
+    GED = "0 HEAD\n1 CHAR UTF-8\n{}0 TRLR\n"
+
+    def ged(self, body, name="t.ged", enc="utf-8"):
+        p = os.path.join(self.t.name, name)
+        with open(p, "wb") as f:
+            f.write(self.GED.format(body).encode(enc))
+        return p
+
+    def rows(self, sql):
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        try:
+            return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+    def test_gedcom_death_flags(self):
+        body = ""
+        for i, (tail, birth) in enumerate((("1 DEAT N", "1995"), ("1 DEAT", "1988"), ("1 BURI", "1990"), ("1 DEAT Y", "1992"), ("1 RESN privacy", "1800"), ("1 DEAT\n2 DATE AFT 1900", "1990"))):
+            body += f"0 @I{i}@ INDI\n1 NAME N{i} /X/\n{tail}\n1 BIRT\n2 DATE {birth}\n2 PLAC Home\n"
+        self.run_("gedcom", self.ged(body), "--save")
+        self.assertEqual(self.rows("SELECT DISTINCT birth,birth_place,death,deceased FROM person"), [(None, None, None, 0)])
+        body = "0 @A@ INDI\n1 NAME A /X/\n1 BIRT\n2 DATE 1950\n1 DEAT\n2 DATE 2001\n0 @B@ INDI\n1 NAME B /X/\n1 CHR\n2 DATE 3 FEB 1741\n2 PLAC Kirche, Ort\n"
+        self.run_("gedcom", self.ged(body, "u.ged"), "--save", "--as-new")
+        self.assertEqual(self.rows("SELECT birth,birth_place FROM person WHERE name IN('A X','B X')"), [("1950", None), ("3 FEB 1741", "Kirche, Ort")])
+
+    def test_gedcom_new_version(self):
+        one = "0 @I1@ INDI\n1 NAME A /X/\n1 BIRT\n2 DATE 1800\n"
+        self.run_("gedcom", self.ged(one), "--save")
+        r = self.run_("gedcom", self.ged(one.replace("1800", "1801") + "0 @I2@ INDI\n1 NAME B /X/\n"), "--save")
+        self.assertEqual((r["new"], r["differs"]), (1, [{"id": 1, "name": "A X"}]))
+        self.assertEqual(self.rows("SELECT name,birth FROM person"), [("A X", "1800"), ("B X", None)])
+
+    def test_parents_of_old_people_are_dead(self):
+        c = self.run_("person-add", "--name", "Kid", "--origin", "u", "--birth", "1932", "--death", "2016", "--user-said-yes")["id"]
+        f = self.run_("person-add", "--name", "Father", "--origin", "u")["id"]
+        g = self.run_("person-add", "--name", "Grandfather", "--origin", "u")["id"]
+        y = self.run_("person-add", "--name", "Young", "--origin", "u", "--birth", "1980")["id"]
+        m = self.run_("person-add", "--name", "Young mother", "--origin", "u")["id"]
+        for a, b in ((g, f), (f, c), (m, y)):
+            self.assertIn("id", self.run_("relate", "parent", a, b, "--origin", "u"))
+        alive = {h["name"]: h["maybe_living"] for n in ("father", "young") for h in self.run_("find", n)["hits"]}
+        self.assertEqual(alive, {"Father": False, "Grandfather": False, "Young": True, "Young mother": True})
+        self.run_("refute", "relation", self.run_("family", f)["relations"][0]["id"], "--reason", "x")
+        self.run_("refute", "relation", 2, "--reason", "x", ok=None)
+        self.assertTrue([h for h in self.run_("find", "father")["hits"] if h["id"] == f][0]["maybe_living"])
+
+    def test_children_of_old_people_are_dead(self):
+        f = self.run_("person-add", "--name", "Cantor", "--origin", "u", "--birth", "1664", "--death", "1743")["id"]
+        c = self.run_("person-add", "--name", "Brother", "--origin", "u")["id"]
+        self.run_("relate", "parent", f, c, "--origin", "u")
+        self.assertFalse(self.run_("find", "brother")["hits"][0]["maybe_living"])
+
+    def test_gedcom_two_trees(self):
+        one = "0 @I1@ INDI\n1 NAME A /X/\n1 BIRT\n2 DATE 1800\n"
+        self.run_("gedcom", self.ged(one), "--save")
+        p = self.ged(one.replace("A /X/", "Z /Y/"))
+        self.assertEqual(self.code("gedcom", p, "--save"), "TREE_EXISTS")
+        self.run_("gedcom", p, "--save", "--as-new")
+        self.assertEqual(self.run_("status")["persons"], 2)
+
+    def test_gedcom_letters(self):
+        body = "0 @I1@ INDI\n1 NAME Jörg /Müller/\n"
+        self.assertEqual(self.code("gedcom", self.ged(body, enc="cp1252"), "--save"), "BROKEN_LETTERS")
+        p = self.ged(body, enc="cp1252")
+        with open(p, "rb+") as f:
+            data = f.read().replace(b"UTF-8", b"ANSI"); f.seek(0); f.write(data); f.truncate()
+        self.run_("gedcom", p, "--save")
+        self.assertEqual(self.rows("SELECT name FROM person"), [("Jörg Müller",)])
+
+    def test_user_must_agree(self):
+        self.assertEqual(self.code("setting", "mode", "expert"), "ASK_USER")
+        self.assertEqual(self.code("setting", "pages_per_day", 31), "ASK_USER")
+        self.assertEqual(self.code("person-add", "--name", "x", "--origin", "u", "--birth", "1990", "--deceased"), "ASK_USER")
+        self.assertEqual(self.code("person-add", "--name", "x", "--origin", "u", "--birth", "1990", "--death", "2000"), "ASK_USER")
+        p = self.run_("person-add", "--name", "x", "--origin", "u", "--birth", "1990")["id"]
+        for f, v in (("deceased", "1"), ("birth", "1800"), ("death", "2000")):
+            self.assertEqual(self.code("person-set", p, "--field", f, "--value", v, "--reason", "t"), "ASK_USER")
+        self.assertEqual(self.rows("SELECT birth,death,deceased FROM person"), [("1990", None, 0)])
+        s = self.run_("source-add", "--name", "r", "--url", "https://r.example/", "--light", "red")["id"]
+        self.assertEqual(self.code("source-light", s, "green", "--evidence", "https://e.example/", "--terms-read"), "ASK_USER")
+        self.assertEqual(self.code("source-add", "--name", "g", "--url", "https://g.example/", "--light", "green", "--evidence", "https://e.example/"), "TERMS_NOT_READ")
+
+    def test_death_year(self):
+        for death, ok in (("2000", True), ("2050", False), ("AFT 1960", False), ("1940", False)):
+            self.assertEqual(not H.may_be_living(dict(deceased=0, birth="1950", death=death)), ok, death)
+
+    def test_green_methods(self):
+        q = self.case()
+        for m, code in (("api", "API_ONLY"), ("browser", None)):
+            s = self.run_("source-add", "--name", m, "--url", f"https://{m}.example/", "--light", "green", "--evidence", "https://e.example/", "--terms-read", "--methods", m)["id"]
+            self.assertEqual(self.gate(s, q).get("code"), code)
+        self.later(days=31)
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.later(days=366)
+        self.assertEqual(self.gate(s, q)["code"], "RECHECK")
+
+    def test_family_papers(self):
+        q = self.case()
+        s = self.run_("source-list", "papers")["sources"][0]["id"]
+        self.run_("log", "--question", q, "--source", s, "--result", "found", "--note", "Death certificate names father")
+        self.assertEqual(self.code("log", "--question", q, "--source", s, "--result", "found"), "NO_PROOF")
+
+    def test_other_entry_red(self):
+        q, a, b = self.case(), self.yellow(), self.yellow("https://archive.example/2")
+        self.expert(a)
+        self.run_("source-light", b, "red")
+        self.assertEqual(self.gate(a, q)["code"], "RED")
+
+    def test_refuted_person(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("refute", "person", 1, "--reason", "wrong")
+        self.assertEqual(self.gate(s, q)["code"], "REFUTED")
+        self.run_("refute", "person", 1, "--reason", "right", "--undo")
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_restore_keeps_blocks(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        name = os.path.basename(self.run_("backup")["file"])
+        self.gate(s, q)
+        self.run_("blocked", "--source", s, "--kind", "403")
+        self.run_("restore", name, "--user-said-yes")
+        self.assertEqual(self.gate(s, q)["code"], "RED")
+        self.assertEqual(self.rows("SELECT count(*) FROM visit"), [(1,)])
+        self.assertEqual(self.run_("status")["settings"]["mode"], "standard")
+        self.assertEqual(self.rows("SELECT count(*) FROM source WHERE confirmed IS NOT NULL"), [(0,)])
+
+    def test_unblock(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("blocked", "--source", s, "--kind", "403")
+        self.assertEqual(self.code("unblock", "--source", s, "--reason", "archive wrote"), "ASK_USER")
+        self.run_("unblock", "--source", s, "--reason", "archive wrote", "--user-said-yes")
+        self.assertEqual(self.gate(s, q)["code"], "UNKNOWN")
+        self.assertEqual(self.code("unblock", "--source", 5, "--reason", "x", "--user-said-yes"), "RED")
+
+    def test_captcha_keeps_pause(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("blocked", "--source", s, "--kind", "429", "--retry-after", 7200)
+        self.run_("blocked", "--source", s, "--kind", "captcha")
+        self.run_("captcha-solved", "--source", s, "--user-said-yes")
+        self.later(minutes=90)
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+
+    def test_second_backup(self):
+        two = os.path.join(self.t.name, "usb")
+        os.mkdir(two)
+        Path(two, "2020-01-01.db").write_text("not ours")
+        self.case()
+        self.run_("setting", "second_backup", two)
+        self.assertTrue(self.run_("backup")["second"])
+        self.assertEqual(sorted(os.listdir(two)), ["2020-01-01.db", "ancestor-helper-backup"])
+        self.assertIn("2026-12-10.db", os.listdir(os.path.join(two, "ancestor-helper-backup")))
+        self.assertNotIn("reminder", self.run_("status"))
+        self.later(days=31)
+        self.assertEqual(self.run_("status")["reminder"], "SECOND_BACKUP_OLD")
+        os.rename(two, two + "x")
+        r = self.run_("backup")
+        self.assertEqual(r["warning"], "SECOND_MISSING")
+        self.assertTrue(os.path.exists(r["file"]))
+        self.run_("setting", "second_backup", "none")
+        self.assertEqual(self.run_("status")["reminder"], "NO_SECOND_BACKUP")
+
+    def test_daily_and_weekly(self):
+        self.case()
+        self.assertIn("2026-12-10.db", self.run_("backups")["backups"])
+        days = [(dt.date(2026, 12, 10) - dt.timedelta(days=i)).isoformat() for i in range(25)]
+        left = set(days) - set(H.prune(days))
+        self.assertEqual(len({dt.date.fromisoformat(d).isocalendar()[1] for d in left}), 4)
+
+    def test_manual_backups_limited(self):
+        for _ in range(14):
+            self.run_("backup")
+        self.assertEqual(len([b for b in self.run_("backups")["backups"] if b.startswith("manual")]), 10)
+
+    def test_living_hidden(self):
+        p = self.run_("person-add", "--name", "Tina Neu", "--origin", "u", "--birth", "3 MAR 1990", "--birth-place", "Kiel")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "Tina 1990 parents")["id"]
+        self.run_("log", "--question", q, "--source", 1, "--result", "found", "--link", "https://x.example/", "--note", "Tina Neu 1990 Kiel")
+        again = self.run_("person-add", "--name", "tina neu", "--origin", "u")
+        self.run_("person-set", p, "--field", "birth_place", "--value", "Bonn", "--reason", "t")
+        seen = json.dumps(again) + json.dumps(self.run_("find", "tina neu"))
+        with open(self.run_("overview")["file"], encoding="utf-8") as f:
+            seen += f.read()
+        for x in self.run_("export")["files"]:
+            with open(x, encoding="utf-8-sig") as f:
+                seen += f.read()
+        for secret in ("1990", "Kiel", "Bonn"):
+            self.assertNotIn(secret, seen)
+        self.assertEqual(self.code("export", "--with-living"), "ASK_USER")
+
+    def test_reopen_and_undo(self):
+        q = self.case()
+        self.run_("question-close", q, "--answer", "found")
+        self.run_("question-reopen", q, "--reason", "wrong")
+        self.assertEqual(self.run_("status")["open_questions"], 1)
+        b = self.run_("person-add", "--name", "B", "--origin", "x")["id"]
+        self.run_("relate", "parent", b, 1, "--origin", "x")
+        self.run_("refute", "relation", 1, "--reason", "x")
+        self.assertEqual(self.run_("family", 1)["parents"], [])
+        self.assertEqual(self.code("relate", "parent", b, 1, "--origin", "x"), "WAS_REFUTED")
+        self.run_("refute", "relation", 1, "--reason", "x", "--undo")
+        self.assertEqual(len(self.run_("family", 1)["parents"]), 1)
+
+    def test_scripts(self):
+        self.assertNotEqual(H.norm("किम"), H.norm("कीम"))
+        self.assertEqual(H.norm("Mu\u0308ller"), H.norm("müller"))
+        self.assertEqual(len(H.norm("שָׁלוֹם").split()), 1)
+
+    def test_bad_image(self):
+        q, s = self.case(), self.yellow()
+        p = os.path.join(self.t.name, "a.png")
+        with open(p, "wb") as f:
+            f.write(b"<html>")
+        self.assertEqual(self.code("log", "--question", q, "--source", s, "--result", "found", "--image", p), "BAD_IMAGE")
+
+    def test_session_time(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("session")
+        self.later(minutes=16)
+        self.assertEqual(self.gate(s, q)["code"], "TIME_UP")
+        self.later(hours=7)
+        self.assertTrue(self.gate(s, q)["ok"])           # an old session never blocks a new day
+        self.run_("session"); self.later(minutes=16)
+        self.assertEqual(self.gate(s, q)["code"], "TIME_UP")
+        self.run_("setting", "minutes", "until_answer")
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_world_sources(self):
+        names = [s["name"] for s in self.run_("source-list", "Sneek Netherlands")["sources"]]
+        self.assertIn("WikiTree", names)
+        self.assertNotIn("US National Archives Catalog", names)
+
+    def test_usage_is_json(self):
+        self.assertEqual(self.code("nonsense"), "USAGE")
+
+    def test_init_race(self):
+        new = os.path.join(self.t.name, "race")
+        ps = [subprocess.Popen([sys.executable, "-I", "-B", SCRIPT, "--dir", new, "init"], stdout=subprocess.PIPE) for _ in range(8)]
+        for x in ps:
+            self.assertTrue(json.loads(x.communicate()[0])["ok"])
+        self.assertEqual([f for f in os.listdir(new) if f.endswith(".tmp")], [])
+
+
+class Net(Base):
+    def tearDown(self):
+        H.http_json = REAL
+        super().tearDown()
+
+    def wt(self, fake):
+        H.http_json = fake
+        q = self.case()
+        return q, self.run_("wikitree", "--question", q, "--last", "Muster", ok=None)
+
+    def test_hits(self):
+        _, r = self.wt(lambda u, d: [{"status": 0, "total": 1, "matches": [{"Name": "Muster-1", "BirthDate": "1850-00-00"}]}])
+        self.assertEqual(r["hits"][0]["link"], "https://www.wikitree.com/wiki/Muster-1")
+
+    def test_429(self):
+        def f(u, d):
+            raise H.urllib.error.HTTPError(u, 429, "x", {"Retry-After": "7200"}, None)
+        q, r = self.wt(f)
+        self.assertEqual(r["code"], "BLOCKED")
+        self.later(hours=1)
+        self.assertEqual(self.code("wikitree", "--question", q, "--last", "M"), "PAUSED")
+
+    def test_rubbish(self):
+        q = self.case()
+        for x, code in (([], None), ({}, None), ([{}], None), ([{"matches": [None, {}]}], None), ([{"status": "bad"}], "SOURCE_ERROR")):
+            H.http_json = lambda u, d: x
+            a = self.run_("wikitree", "--question", q, "--last", "M", ok=None)
+            self.assertEqual((a.get("code"), a.get("hits")), (code, None if code else []))
+            self.later(seconds=10)
+
+    def test_wikitree_hides_living(self):
+        m = lambda n, **k: dict(Name=n, **k)
+        _, r = self.wt(lambda u, d: [{"status": 0, "matches": [m("A-1", BirthDate="1990-00-00"), m("A-2"), m("A-3", BirthDate="1950", DeathDate="2000-01-01"), m("A-4", BirthDate="1800")]}])
+        self.assertEqual([h["link"][-3:] for h in r["hits"]], ["A-3", "A-4"])
+        q = self.case()
+        self.later(seconds=10)
+        self.assertEqual(self.code("wikitree", "--question", q, "--last", "M", "--birth", "1995"), "LIVING")
+
+    def test_dead_but_recent(self):
+        """Real case: born 1932, died 2016 must be searchable; only strangers' years stay closed."""
+        p = self.run_("person-add", "--name", "Hans Muster", "--origin", "user", "--birth", "1932", "--death", "2016", "--user-said-yes")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "parents?")["id"]
+        H.http_json = lambda u, d: [{"status": 0, "matches": []}]
+        self.assertTrue(self.run_("wikitree", "--question", q, "--last", "Muster")["ok"])
+        self.later(seconds=10)
+        self.assertTrue(self.run_("wikitree", "--question", q, "--last", "Muster", "--birth", "1905", "--first", "Vater")["ok"])
+        self.later(seconds=10)
+        self.assertEqual(self.code("wikitree", "--question", q, "--last", "Muster", "--birth", "1980"), "LIVING")
+
+    def test_403_bans_401_not(self):
+        for n, code in ((401, "PAUSED"), (403, "RED")):
+            def f(u, d):
+                raise H.urllib.error.HTTPError(u, n, "x", {}, None)
+            q, _ = self.wt(f)
+            self.later(seconds=20)
+            self.assertEqual(self.code("wikitree", "--question", q, "--last", "M"), code)
+            self.later(hours=1)
+
+    def test_no_network_is_no_ban(self):
+        def f(u, d):
+            raise H.urllib.error.HTTPError(u, 403, "x", {"x-deny-reason": "host_not_allowed"}, None)
+        q, r = self.wt(f)
+        self.assertEqual(r["code"], "NO_NETWORK")
+        H.http_json = lambda u, d: [{"status": 0, "matches": []}]
+        self.later(seconds=20)
+        self.assertTrue(self.run_("wikitree", "--question", q, "--last", "M")["ok"])
+
+    def test_settle_first(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.run_("setting", "setup", "open")
+        self.assertEqual(self.gate(s, q)["code"], "SETUP")
+        H.http_json = lambda u, d: self.fail("searched too early")
+        self.assertEqual(self.code("wikitree", "--question", q, "--last", "M"), "SETUP")
+        self.run_("setting", "setup", "done")
+        self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_requests_setting(self):
+        self.assertEqual(self.run_("setting")["settings"]["requests"], "last")
+        self.run_("setting", "requests", "none")
+        self.assertEqual(self.code("setting", "requests", "maybe"), "BAD_VALUE")
+
+    def test_chat_sandbox(self):
+        H.TEMPORARY, old = (self.t.name,), H.TEMPORARY
+        try:
+            self.assertEqual(self.code("init"), "TEMPORARY")
+        finally:
+            H.TEMPORARY = old
+
+    def test_retry_after_date(self):
+        self.assertIsNone(H.wait_seconds("soon"))
+        self.assertGreater(H.wait_seconds("Wed, 01 Jan 2070 00:00:00 GMT"), 10 ** 8)
+
+
+class BookReading(Base):
+    def test_pages_count_wait_and_limit(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        r = self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)
+        self.assertEqual(r["pages"], 20)
+        self.later(seconds=60)
+        self.assertEqual(self.gate(s, q)["code"], "WAIT")           # 19 pauses of 10 s, then one more
+        self.later(seconds=141)
+        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 50)["pages"], 10)
+        self.later(minutes=30)
+        self.assertEqual(self.gate(s, q)["code"], "DAY_LIMIT")
+
+    def test_batch_ends_with_search_time(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        self.run_("setting", "minutes", 1)
+        self.run_("session")
+        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)["pages"], 7)
+
+    def test_new_day_and_captcha(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 30)
+        self.later(hours=1)
+        r = self.gate(s, q)
+        self.assertEqual(r["code"], "DAY_LIMIT")
+        self.assertIn("do not ask the user", r["instead"].lower())
+        self.later(days=1)
+        self.run_("blocked", "--source", s, "--kind", "captcha")
+        self.assertEqual(self.code("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 5), "PAUSED")
+        self.run_("captcha-solved", "--source", s, "--user-said-yes")
+        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 5)["pages"], 5)
+
+    def test_pages_bounds(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        for n in (0, -1, 51):
+            self.assertEqual(self.code("gate", "--source", s, "--question", q, "--method", "browser", "--pages", n), "BAD_VALUE")
+        self.assertEqual(self.code("gate", "--source", s, "--question", q, "--method", "api", "--pages", 2), "BAD_VALUE")
+
+    def test_pages_never_open_red(self):
+        q = self.case()
+        s = [x["id"] for x in self.run_("source-list")["sources"] if x["name"] == "FamilySearch"][0]
+        self.run_("setting", "mode", "expert", "--user-said-yes")
+        self.assertEqual(self.code("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20), "RED")
+
+    def test_trouble_stops_a_batch(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)
+        self.run_("blocked", "--source", s, "--kind", "403")
+        self.later(hours=1)
+        self.assertEqual(self.gate(s, q)["code"], "RED")
+
+
+class Leads(Base):
+    def test_must_be_settled_first(self):
+        d = os.path.join(self.t.name, "fresh")
+        self.dir = d
+        self.run_("init")
+        self.assertEqual(self.code("setting", "setup", "done"), "LEADS")
+        self.assertEqual(self.code("setting", "leads", "maybe"), "BAD_VALUE")
+        self.run_("setting", "leads", "all")
+        self.run_("setting", "setup", "done")
+        self.assertEqual(self.run_("status")["settings"]["leads"], "all")
+        self.assertNotIn("ask_once", self.run_("status"))
+
+    def test_old_book_is_told_once(self):
+        with contextlib.closing(sqlite3.connect(os.path.join(self.dir, "research.db"))) as db, db:
+            db.execute("DELETE FROM setting WHERE key='leads'")
+        self.assertIn("leads", self.run_("status")["ask_once"])
+        self.assertEqual(self.gate(self.yellow(), self.case())["code"], "EXPERT_ONLY")      # still usable
+
+
+class Notes(Base):
+    def test_finds_old_reading(self):
+        n = os.path.join(self.t.name, "notes")
+        os.makedirs(os.path.join(n, "sub"))
+        os.makedirs(os.path.join(n, ".hidden"))
+        for f, text in (("a.md", "Musterdorf 1898: to do"), ("sub/b.md", "x\nFilm 1234567 Musterdorf 1898 gelesen, kein Treffer"), (".hidden/c.md", "Musterdorf"), ("d.bin", "Musterdorf")):
+            with open(os.path.join(n, f), "w", encoding="utf-8") as h:
+                h.write(text)
+        r = self.run_("notes", n, "musterdorf", "1234567")
+        self.assertEqual((r["total"], r["files_read"]), (2, 2))
+        self.assertEqual((r["hits"][0]["file"], r["hits"][0]["line"]), (os.path.join("sub", "b.md"), 2))
+        self.assertEqual(self.run_("notes", n, "nirgends")["total"], 0)
+
+    @unittest.skipIf(os.name == "nt" or hasattr(os, "geteuid") and os.geteuid() == 0, "needs file rights")
+    def test_says_what_it_could_not_read(self):
+        n = os.path.join(self.t.name, "notes")
+        os.makedirs(os.path.join(n, "locked"))
+        with open(os.path.join(n, "big.md"), "wb") as h:
+            h.truncate(H.NOTES_MAX + 1)
+        os.chmod(os.path.join(n, "locked"), 0)
+        try:
+            self.assertEqual(sorted(self.run_("notes", n, "x")["not_read"]), ["big.md", "locked"])
+        finally:
+            os.chmod(os.path.join(n, "locked"), 0o700)
+
+    def test_word_start(self):
+        n = os.path.join(self.t.name, "notes")
+        os.makedirs(n)
+        with open(os.path.join(n, "a.md"), "w", encoding="utf-8") as h:
+            h.write("Musterin\nKreidal")
+        self.assertEqual((self.run_("notes", n, "muster")["total"], self.run_("notes", n, "ida")["total"]), (1, 0))
+
+    def test_bad_input(self):
+        self.assertEqual(self.code("notes", os.path.join(self.t.name, "none"), "x"), "NO_FOLDER")
+        self.assertEqual(self.code("notes", self.dir, "!!"), "NO_QUERY")
+
+
+if __name__ == "__main__":
+    unittest.main()

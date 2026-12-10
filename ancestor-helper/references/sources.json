@@ -1,0 +1,11 @@
+[
+ {"name":"Family papers and relatives","url":"https://family.invalid/","place":"world","note":"Not a website. Use it to log what papers and relatives say."},
+ {"name":"Public web search","url":"https://websearch.invalid/","place":"world","note":"Not an archive. Use it to log ordinary web searches."},
+ {"name":"WikiTree","url":"https://api.wikitree.com/","light":"green","place":"world","evidence":"https://github.com/wikitree/wikitree-api","checked":"2026-12-10","access":"free, no account for public profiles","note":"User-made trees: leads, never proof. Command: wikitree"},
+ {"name":"US National Archives Catalog","url":"https://catalog.archives.gov/","light":"green","place":"USA","evidence":"https://www.archives.gov/research/catalog/help/api","checked":"2026-12-10","access":"API with free key requested by email","note":"API only, no bulk download, do not store results. No command built yet: give the user the link."},
+ {"name":"FamilySearch","url":"https://www.familysearch.org/","light":"red","place":"world","checked":"2026-12-10","access":"free account","note":"Hand round only."},
+ {"name":"Matricula","url":"https://data.matricula-online.eu/","light":"red","place":"Europe, church books","checked":"2026-12-10","access":"free, no account","note":"Clause 7 bans scripts and AI agents. Hand round only."},
+ {"name":"MyHeritage","url":"https://www.myheritage.com/","light":"red","place":"world","checked":"2026-12-10","access":"account, partly paid","note":"Hand round only."},
+ {"name":"Ancestry","url":"https://www.ancestry.com/","light":"red","place":"world","checked":"2026-12-10","access":"account, paid","note":"Hand round only."},
+ {"name":"Geni","url":"https://www.geni.com/","light":"red","place":"world","checked":"2026-12-10","access":"account","note":"Hand round only."}
+]
