@@ -104,7 +104,7 @@ class Gate(Base):
         self.assertEqual(self.gate(b, q)["code"], "WAIT")
         self.run_("blocked", "--source", a, "--kind", "403")
         self.later(days=1)
-        self.assertEqual(self.gate(b, q)["code"], "RED")
+        self.assertEqual(self.gate(b, q)["code"], "REFUSED_ONCE")
 
     def test_day_limit(self):
         q, s = self.case(), self.yellow(); self.expert(s)
@@ -261,7 +261,7 @@ class Log(Base):
         self.assertEqual(self.code("original", i), "NO_IMAGE")
         self.assertEqual(self.code("original", i, "--image", p, "--seen", "index"), "BAD_VALUE")
         self.assertEqual(self.run_("original", i, "--image", p, "--link", "https://archive.example/scan")["level"], "original")
-        self.assertEqual(self.code("original", i, "--why", "oops"), "EXISTS")
+        self.assertEqual(self.code("original", i, "--why", "locked"), "EXISTS")
         self.assertEqual(self.run_("originals")["finds"], [])
         self.assertNotIn("originals_to_read", self.run_("status"))
         self.run_("confirm", i, "--user-said-yes")
@@ -276,22 +276,24 @@ class Log(Base):
         q, s = self.case(), self.yellow()
         base = ("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/p1", "--seen")
         a = self.run_(*base, "index", "--years", "1850")["id"]
+        self.assertEqual(self.code("original", a, "--why", "not tried"), "BAD_REASON")
+        self.assertEqual(self.code(*base, "index", "--why", "lockedish"), "BAD_REASON")
         self.assertEqual(self.run_("original", a, "--why", "locked")["level"], "index")
         out = self.run_("originals")
         self.assertEqual((out["to_read"], out["finds"][0]["why"]), (0, "locked"))
         self.run_("question-close", q, "--answer", "maybe")
         self.run_("question-reopen", q, "--reason", "x")
         self.assertEqual(self.code("confirm", a, "--user-said-yes"), "ORIGINAL_FIRST")
-        b = self.run_(*base, "original", "--why", "no picture possible", "--years", "1851")["id"]
+        b = self.run_(*base, "original", "--why", "forbidden: no pictures", "--years", "1851")["id"]
         self.assertEqual(self.run_("originals")["finds"][1]["level"], "read")
         self.assertEqual(self.run_("original", b, "--image", self.png())["level"], "original")
         c = self.run_(*base, "index", "--years", "1852")["id"]
         self.run_("refute", "search", c, "--reason", "the record says something else")
         self.assertEqual(self.run_("originals")["to_read"], 0)
-        self.assertEqual(self.code("original", c, "--why", "x"), "NOT_FOUND_ENTRY")
+        self.assertEqual(self.code("original", c, "--why", "locked"), "NOT_FOUND_ENTRY")
         self.assertEqual(self.code("confirm", c, "--user-said-yes"), "REFUTED")
         d = self.run_(*base, "index", "--years", "1853", "--image", self.png())["id"]        # a picture of the index proves nothing
-        self.assertEqual(self.code("original", d, "--seen", "original", "--why", "looked"), "NO_IMAGE")
+        self.assertEqual(self.code("original", d, "--seen", "original", "--why", "locked"), "NO_IMAGE")
         self.assertEqual(self.code("confirm", d, "--user-said-yes"), "ORIGINAL_FIRST")
 
     def test_family_and_older_finds(self):
@@ -299,7 +301,7 @@ class Log(Base):
         home = next(x["id"] for x in self.run_("source-list", "Family papers")["sources"] if x["name"].startswith("Family papers"))
         a = self.run_("log", "--question", q, "--source", home, "--result", "found", "--note", "aunt says so")["id"]
         self.run_("confirm", a, "--user-said-yes")
-        self.assertEqual(self.code("original", a, "--why", "x"), "BAD_VALUE")
+        self.assertEqual(self.code("original", a, "--why", "locked"), "BAD_VALUE")
         b = self.run_("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/p", "--seen", "index", "--why", "locked")["id"]
         db = sqlite3.connect(os.path.join(self.dir, "research.db"))
         db.execute("DROP TABLE proof"), db.commit(), db.close()
@@ -539,6 +541,10 @@ class Review(Base):
         self.gate(s, q)
         self.run_("blocked", "--source", s, "--kind", "403")
         self.run_("restore", name, "--user-said-yes")
+        self.assertEqual(self.gate(s, q)["code"], "REFUSED_ONCE")
+        self.run_("unblock", "--source", s, "--reason", "x", "--user-said-yes")
+        self.run_("restore", name, "--user-said-yes")
+        self.run_("blocked", "--source", s, "--kind", "403")        # the first refusal is not forgotten
         self.assertEqual(self.gate(s, q)["code"], "RED")
         self.assertEqual(self.rows("SELECT count(*) FROM visit"), [(1,)])
         self.assertEqual(self.run_("status")["settings"]["mode"], "standard")
@@ -547,6 +553,11 @@ class Review(Base):
     def test_unblock(self):
         q, s = self.case(), self.yellow(); self.expert(s)
         self.run_("blocked", "--source", s, "--kind", "403")
+        self.assertEqual(self.code("unblock", "--source", s, "--reason", "login had ended"), "ASK_USER")
+        self.run_("unblock", "--source", s, "--reason", "login had ended", "--user-said-yes")
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.run_("blocked", "--source", s, "--kind", "403")
+        self.assertEqual(self.gate(s, q)["code"], "RED")
         self.assertEqual(self.code("unblock", "--source", s, "--reason", "archive wrote"), "ASK_USER")
         self.run_("unblock", "--source", s, "--reason", "archive wrote", "--user-said-yes")
         self.assertEqual(self.gate(s, q)["code"], "UNKNOWN")
@@ -710,11 +721,13 @@ class Net(Base):
         self.assertEqual(self.code("wikitree", "--question", q, "--last", "Muster", "--birth", "1980"), "LIVING")
 
     def test_403_bans_401_not(self):
-        for n, code in ((401, "PAUSED"), (403, "RED")):
+        for n, code in ((401, "PAUSED"), (403, "REFUSED_ONCE")):
             def f(u, d):
                 raise H.urllib.error.HTTPError(u, n, "x", {}, None)
             q, _ = self.wt(f)
             self.later(seconds=20)
+            if n == 401:         # one loading error may be tried again
+                self.assertEqual(self.code("wikitree", "--question", q, "--last", "M"), "BLOCKED")
             self.assertEqual(self.code("wikitree", "--question", q, "--last", "M"), code)
             self.later(hours=1)
 
@@ -808,7 +821,21 @@ class BookReading(Base):
         self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)
         self.run_("blocked", "--source", s, "--kind", "403")
         self.later(hours=1)
-        self.assertEqual(self.gate(s, q)["code"], "RED")
+        self.assertEqual(self.gate(s, q)["code"], "REFUSED_ONCE")
+
+    def test_one_loading_error_does_not_close_a_site(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        err = lambda: self.run_("blocked", "--source", s, "--kind", "error")
+        self.assertTrue(err()["retry"])
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.later(minutes=1)
+        self.assertIn("until", err())
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+        self.later(minutes=6)
+        self.assertTrue(self.gate(s, q)["ok"])
+        self.assertIn("until", err())               # still broken: rest again at once
+        self.later(hours=1)
+        self.assertTrue(err()["retry"])
 
 
 class Leads(Base):
@@ -944,7 +971,7 @@ class Captcha(Base):
         self.run_("blocked", "--source", s, "--kind", "captcha")
         self.run_("captcha-solved", "--source", s, "--browser", "own", "--user-said-yes")
         self.run_("blocked", "--source", s, "--kind", "403", "--browser", "helper")
-        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--browser", "own", ok=None)["code"], "RED")
+        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--browser", "own", ok=None)["code"], "REFUSED_ONCE")
 
     def test_lock_of_an_older_book(self):
         q, s = self.case(), self.yellow(); self.expert(s)
@@ -991,9 +1018,22 @@ class RedSites(Base):
         self.run_("setting", "forbidden_sites", "ask", "--user-said-yes")
         self.assertEqual(self.gate(self.FS, q)["code"], "RED")
 
+    def test_one_403_may_be_an_accident(self):
+        q = self.ready()
+        self.run_("blocked", "--source", self.FS, "--kind", "403")
+        self.assertEqual(self.gate(self.FS, q)["code"], "REFUSED_ONCE")
+        self.run_("blocked", "--source", self.FS, "--kind", "403")          # two sessions report the same refusal
+        self.assertEqual(self.gate(self.FS, q)["code"], "REFUSED_ONCE")
+        self.assertEqual(self.code("unblock", "--source", self.FS, "--reason", "x"), "ASK_USER")
+        self.run_("unblock", "--source", self.FS, "--reason", "login had ended", "--user-said-yes")
+        self.assertTrue(self.gate(self.FS, q)["ok"])
+
     def test_shut_out_is_final(self):
         for kind in ("403", "ban"):
             q = self.ready() if kind == "403" else q
+            if kind == "403":
+                self.run_("blocked", "--source", self.FS, "--kind", kind)
+                self.run_("unblock", "--source", self.FS, "--reason", "x", "--user-said-yes")
             self.run_("blocked", "--source", self.FS, "--kind", kind)
             self.assertEqual(self.gate(self.FS, q)["code"], "RED")
             self.assertEqual(self.code("source-allow", self.FS, "--user-said-yes"), "RED")

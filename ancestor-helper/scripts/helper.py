@@ -7,9 +7,11 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
+WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
+REFUSED = "The site refused access (403)."
 LIGHTS = ("green", "yellow", "red", "unknown")
 # Sites whose terms forbid automated access. Always red; only the user can allow one, for themselves (source-allow).
 RED_SITES = ("familysearch.org", "matricula-online.eu", "geni.com")
@@ -540,6 +542,7 @@ def cmd_source_allow(book, a):
         s = row(db, "source", a.id)
         need(s["light"] == "red", "NOT_RED", "Only for a red source.")
         h = db.execute("SELECT banned FROM host WHERE host=?", (s["host"],)).fetchone()
+        need(not (h and (h["banned"] or "").startswith(REFUSED + " Once")), "REFUSED_ONCE", "The site refused access once. Ask the user whether the helper may try one more time, then: unblock.")
         need(not (h and h["banned"]), "RED", "This site itself shut the helper out. Nobody can allow that here, only the site.")
         need(settings(db)["forbidden_sites"] == "ask", "ASK_USER", "The user has not chosen to decide about forbidden sites. Do not press; use the hand round.")
         only_user(a, f"The terms of {s['host']} forbid automated access. The account or internet address may be blocked for good.")
@@ -548,10 +551,14 @@ def cmd_source_allow(book, a):
 
 
 def cmd_unblock(book, a):
-    """Lift a block after the archive allowed access. Never for sites that forbid it in their terms."""
-    only_user(a, "The site blocked the helper. Lifting this needs the archive's permission.")
+    """After a first 403: one more try. Otherwise: lift a block after the archive allowed access, never for sites that forbid it in their terms."""
+    only_user(a, "The site shut the helper out. After one 403 the user may allow one more try; anything else needs the archive's permission.")
     with book.write() as db:
         s = row(db, "source", a.source)
+        h = db.execute("SELECT banned FROM host WHERE host=?", (s["host"],)).fetchone()
+        if h and (h["banned"] or "").startswith(REFUSED + " Once"):
+            db.execute("UPDATE host SET banned=NULL WHERE host=?", (s["host"],))
+            return dict(message="One more try. If the site refuses again, it stays closed.")
         need(not forbidden(s["host"]), "RED", "This site forbids automated access. There is no switch.")
         db.execute("UPDATE host SET banned=NULL WHERE host=?", (s["host"],))
         for x in db.execute("SELECT id FROM source WHERE host=?", (s["host"],)).fetchall():
@@ -636,6 +643,8 @@ def gate(db, sid, qid, method, pages=1, browser=None):
         raise Refused("LIVING", "This person may be alive.",
                       instead="Ask the user: has the person died, or is this the only clue and may the helper look in public family history records? Then 'release'. Or start with the grandparents.")
     h = db.execute("SELECT * FROM host WHERE host=?", (s["host"],)).fetchone()
+    if h and (h["banned"] or "").startswith(REFUSED + " Once"):
+        raise Refused("REFUSED_ONCE", h["banned"], instead="Search elsewhere. Ask the user once: are they still logged in there, and may the helper try one more time? A second refusal closes the site for good. Yes: unblock.")
     allowed = s["light"] == "red" and s["confirmed"] and cfg["forbidden_sites"] == "ask" and not (h and h["banned"])     # the user's own decision
     if not allowed and (forbidden(s["host"]) or s["light"] == "red" or h and h["banned"]):
         hand("RED", (h and h["banned"]) or "This site forbids automated access, also in the browser and with computer use.",
@@ -666,7 +675,7 @@ def gate(db, sid, qid, method, pages=1, browser=None):
         raise Refused("PAUSED", "A captcha is open" + (" in this browser" if captcha_free(h["captcha"]) else "") + ". Only the user may solve it.",
                       free_browsers=captcha_free(h["captcha"]), instead="Search elsewhere meanwhile, or name a browser from free_browsers with --browser.")
     if h and h["pause_until"] and dt.datetime.fromisoformat(h["pause_until"]) > t:
-        raise Refused("PAUSED", h["pause_reason"] or "This site asked for a pause.", until=h["pause_until"], instead="Search elsewhere meanwhile.")
+        raise Refused("PAUSED", re.sub(r" at \S+\.$", ".", h["pause_reason"] or "") or "This site asked for a pause.", until=h["pause_until"], instead="Search elsewhere meanwhile.")
     n = db.execute("SELECT count(*) FROM visit WHERE host=? AND at>=?", (s["host"], today().isoformat())).fetchone()[0]
     most = None if cfg["pages_per_day"] == "none" else int(cfg["pages_per_day"])
     if most is not None and n >= most:
@@ -700,13 +709,23 @@ def captcha_free(mark):
     return [b for b in (mark or "").partition("|")[2].split(",") if b in BROWSERS]
 
 
+def refused_before(db, host):
+    return db.execute("SELECT 1 FROM history WHERE tbl='host' AND field='403' AND old=?", (host,)).fetchone()
+
+
 def blocked(db, sid, kind, retry_after=None, detail="", browser=None):
     s, cfg, t = row(db, "source", sid), settings(db), now()
     db.execute("INSERT OR IGNORE INTO host(host) VALUES(?)", (s["host"],))
     h = db.execute("SELECT * FROM host WHERE host=?", (s["host"],)).fetchone()
     end = dt.datetime.combine(today() + dt.timedelta(days=1), dt.time())
+    once = (h["banned"] or "").startswith(REFUSED + " Once")        # reported twice before the user answered: the same refusal
+    if kind == "403" and (once or not h["banned"] and not refused_before(db, s["host"])):         # can be an accident: an ended login, one locked image
+        db.execute("UPDATE host SET banned=? WHERE host=?", (f"{REFUSED} Once, {today().isoformat()} {detail[:150]}".strip(), s["host"]))
+        if not once:
+            db.execute("INSERT INTO history(at,tbl,row,field,old,reason) VALUES(?,'host',0,'403',?,?)", (t.isoformat(), s["host"], REFUSED))
+        return dict(message=REFUSED, instead="Stop here for now and search elsewhere. Ask the user once whether the helper may try again (unblock); a second refusal closes the site for good.")
     if kind in ("ban", "403"):
-        why = "Forbidden by the site." if kind == "ban" else "The site refused access (403)."
+        why = "Forbidden by the site." if kind == "ban" else "The site refused access again (403)."
         db.execute("UPDATE host SET banned=? WHERE host=?", (f"{why} {today().isoformat()} {detail[:150]}".strip(), s["host"]))
         for r in db.execute("SELECT id FROM source WHERE host=?", (s["host"],)).fetchall():
             change(db, "source", r["id"], "light", "red", why)
@@ -722,11 +741,20 @@ def blocked(db, sid, kind, retry_after=None, detail="", browser=None):
         why = "Too many requests, second time today: done here for today." if again else "Too many requests."
         db.execute("UPDATE host SET limit_day=? WHERE host=?", (today().isoformat(), s["host"]))
     else:
-        until, why = t + dt.timedelta(minutes=int(cfg["error_pause_minutes"])), "Loading error."
+        rest = dt.timedelta(minutes=int(cfg["error_pause_minutes"]))
+        why = f"Loading error at {t.isoformat()}."
+        m = re.fullmatch(r"Loading error at (\S+)\.", h["pause_reason"] or "")
+        held = h["pause_until"] and dt.datetime.fromisoformat(h["pause_until"]) > t
+        if not held and not (m and t - dt.datetime.fromisoformat(m[1]) < rest + dt.timedelta(minutes=5)):     # one bad image does not close a site
+            db.execute("UPDATE host SET pause_reason=? WHERE host=?", (why, s["host"]))
+            return dict(retry=True, message="Loading error. Try this page once more now. Fails again? Report it again: then the site rests for a few minutes.")
+        until = t + rest
+        if held:
+            why = h["pause_reason"]
     old = h["pause_until"]
     until = max(until, dt.datetime.fromisoformat(old)) if old else until
     db.execute("UPDATE host SET pause_until=?, pause_reason=? WHERE host=?", (until.isoformat(), why, s["host"]))
-    return dict(until=until.isoformat(), message=why, instead="Search elsewhere meanwhile.")
+    return dict(until=until.isoformat(), message=re.sub(r" at \S+\.$", ".", why), instead="Search elsewhere meanwhile.")
 
 
 def cmd_blocked(book, a):
@@ -801,12 +829,19 @@ def keep_image(book, image):
         os.replace(target + ".tmp", target)
 
 
-ORIGINAL_NOW = "Only an index so far: a hint, not a proof. Open the record itself now, read it and keep one picture of the entry: original {0} --image FILE. Impossible? original {0} --why REASON. The record says something else? refute search {0}."
+ORIGINAL_NOW = "Only an index so far: a hint, not a proof. Open the record itself now, read it and keep one picture of the entry: original {0} --image FILE. Impossible? original {0} --why locked|offline|unreadable|forbidden|paid. The record says something else? refute search {0}."
+
+
+def reason(text):
+    """'locked: opens in 2030' -> checked; nothing given -> None"""
+    text = short((text or "").strip() or None, "why")
+    need(not text or re.match(rf"({'|'.join(WHY)})(:|$)", text), "BAD_REASON", f"--why begins with one of: {', '.join(WHY)}; details after a colon, as in 'locked: opens in 2030'. Not tried yet? Then try it now.")
+    return text
 
 
 def cmd_original(book, a):
     """A find from an index: the record itself was read now, or cannot be read."""
-    image, why = take_image(book, a.image) if a.image else None, short((a.why or "").strip() or None, "why")
+    image, why = take_image(book, a.image) if a.image else None, reason(a.why)
     if a.link:
         host_of(a.link)
     need(image or why, "NO_IMAGE", "Give the picture of the entry (--image), or say why there is none (--why).")
@@ -840,6 +875,7 @@ def cmd_originals(book, a):
 
 
 def cmd_log(book, a):
+    why = reason(a.why) if a.result == "found" else None
     key = scope_key(a.years, a.pages, a.spellings, a.place, a.faith, a.record)
     link, image = a.link, None
     if link:
@@ -853,7 +889,7 @@ def cmd_log(book, a):
     elif a.result == "found":
         need(link or image, "NO_PROOF", "A find counts only with a link or an image. Otherwise keep it as a note in not_found.")
         need(a.seen, "SEEN", "Did you read the record itself (--seen original) or only an index, a transcript or someone's tree (--seen index)?")
-        need(a.seen == "index" or image or (a.why or "").strip(), "NO_IMAGE", "Read in the record? Keep one picture of the entry (--image). Really impossible? --why REASON.")
+        need(a.seen == "index" or image or why, "NO_IMAGE", "Read in the record? Keep one picture of the entry (--image). Really impossible? --why REASON.")
     need(a.place or not (a.faith or a.record or a.missing or a.complete), "NO_PLACE", "A book entry needs --place.")
     need(not a.complete or a.years, "NO_SCOPE", "--complete needs --years: which years were read from first to last page?")
     need(not (a.complete and a.missing), "BAD_VALUE", "Either --complete or --missing.")
@@ -874,10 +910,10 @@ def cmd_log(book, a):
             state = "blocked" if a.result in ("blocked", "unreadable") else "read" if a.complete else "partly"
             out["book"] = put_book(db, a.place, a.faith, a.record, a.years, state, a.missing, link, cur.lastrowid)
         if a.result == "found" and not family:
-            put_proof(db, out["id"], a.seen, short((a.why or "").strip() or None, "why"), "logged")
+            put_proof(db, out["id"], a.seen, why, "logged")
     if a.result == "found":
         out["message"] = "Saved as a lead. It counts only after the user has looked at it and confirmed."
-        if not family and a.seen == "index" and not (a.why or "").strip():
+        if not family and a.seen == "index" and not why:
             out["message"] = ORIGINAL_NOW.format(out["id"])
     return out
 
@@ -1203,6 +1239,7 @@ def cmd_restore(book, a):
     with book.read() as db:         # blocks and pauses stay, whatever the backup says
         hosts = [tuple(r) for r in db.execute("SELECT * FROM host")]
         visits = [tuple(r)[1:] for r in db.execute("SELECT * FROM visit WHERE at>=?", (today().isoformat(),))]
+        refusals = [tuple(r) for r in db.execute("SELECT at,tbl,row,field,old,reason FROM history WHERE tbl='host'")]
         reds = [r[0] for r in db.execute("SELECT url FROM source WHERE light='red'")]
     a_, b_ = sqlite3.connect(src), sqlite3.connect(book.path, timeout=60)
     try:
@@ -1213,6 +1250,8 @@ def cmd_restore(book, a):
     with book.write() as db:
         for h in hosts:
             db.execute(f"INSERT OR REPLACE INTO host VALUES({','.join('?' * len(h))})", h)
+        db.execute("DELETE FROM history WHERE tbl='host'")
+        db.executemany("INSERT INTO history(at,tbl,row,field,old,reason) VALUES(?,?,?,?,?,?)", refusals)
         db.execute("DELETE FROM visit WHERE at>=?", (today().isoformat(),))
         known = [{r[0] for r in db.execute(f"SELECT id FROM {x}")} for x in ("source", "question")]
         for v in visits:
