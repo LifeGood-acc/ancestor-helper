@@ -74,7 +74,12 @@ Read `references/method.md` before the first search, `references/sources.md` bef
    `found` is only a record about the person or family. An office address or a hint where to look is not a find.
    Told to go on until the answer? Then work through the whole plan before you reply; an interim report is not a reply.
    **Parents found, even as a lead? Save them and go straight on to their parents.** Do not stay with the first person.
-6. A find is a **lead** until the user has looked at it (`confirm ID --user-said-yes`). No link and no image means no find. Never invent a link, film or page number.
+6. **An index is a hint, never a proof.** It is somebody's copy, with misread names and wrong places; so are transcripts and other people's trees. For every find:
+   - Found it in an index? `log … --result found --seen index`, then **at once** open the record itself at that page (through the gate) and read it: name, date, parents, place. It agrees: `original ID --image FILE` (one picture on which the whole entry can be read, plus `--link` to the page). It differs: `refute search ID --reason …`. Read it there in the first place: `log … --seen original --image FILE`.
+   - The record is locked, not online or unreadable? `original ID --why "reason"`. Looked for a second copy? Say the reason truly: "not tried" is none. It stays uncertain, also in every tree or report: write "index only". Never build the next generation on it without saying so.
+   - A browser screenshot of the entry is enough. No download needed. Never buy access.
+   - `originals` lists what is still to be read; work it off before you report. `question-close` and `confirm` refuse while a record is missing.
+7. A find is a **lead** until the user has looked at it (`confirm ID --user-said-yes`). No link and no image means no find. Never invent a link, film or page number.
 
 **Do not stop early.** Before you give the user any task, try yourself: public web search for the dead person with place and spellings in at least two languages; place and parish then and now; parents, siblings, children; at least three different kinds of records. Cannot place a name? Try more spellings before you say so. Does earlier research say everything is done? Read "When earlier research says" in `references/method.md` first.
 
@@ -99,6 +104,7 @@ What was found (with link), what not, what is still unsure, the next step. Two o
 - Does any refusal make sense? If a rule stops something that is clearly harmless (the person is dead, it is the user's own paper), look for the right command or ask one question. Never pass on an error code, a rule number or a technical reason.
 - Is every task for the user really needed, quick, and a direct link or a finished letter? Is there at most one next step?
 - Does anything speak **against** the clue I follow or report? Say it in the same breath, before the work, not after it.
+- Does each find say whether the record itself was read or only an index?
 - Is everything unproven marked as unproven, in half a sentence? No lists of what you did not check.
 
 ## Fixed rules

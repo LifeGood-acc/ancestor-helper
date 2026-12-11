@@ -241,18 +241,77 @@ class Log(Base):
         self.assertEqual(self.code(*base, "--result", "found", "--note", "trust me"), "NO_PROOF")
         self.assertEqual(self.code(*base, "--result", "not_found"), "NO_SCOPE")
         self.assertEqual(self.code(*base, "--result", "found", "--link", "javascript:alert(1)"), "BAD_URL")
-        i = self.run_(*base, "--result", "found", "--link", "https://archive.example/p1")["id"]
+        link = (*base, "--result", "found", "--link", "https://archive.example/p1")
+        self.assertEqual(self.code(*link), "SEEN")
+        self.assertEqual(self.code(*link, "--seen", "original"), "NO_IMAGE")
+        self.assertEqual(self.code(*link, "--seen", "original", "--why", " "), "NO_IMAGE")
+        self.assertEqual(self.code(*link, "--seen", "original", "--why", "x" * 301), "TOO_LONG")
+        self.assertEqual(self.run_("done", "--question", q)["total"], 0)
+        out = self.run_(*link, "--seen", "index")
+        i = out["id"]
+        self.assertIn(f"original {i}", out["message"])
         self.assertEqual(self.run_("status")["leads"], 1)
+        self.assertEqual(self.run_("status")["originals_to_read"], {"total": 1, "finds": [i]})
+        self.assertEqual(self.run_("done", "--question", q)["searches"][0]["seen"], "index")
         self.assertEqual(self.code("confirm", i), "ASK_USER")
+        self.assertEqual(self.code("confirm", i, "--user-said-yes"), "ORIGINAL_FIRST")
+        self.assertEqual(self.code("question-close", q, "--answer", "x"), "ORIGINAL_FIRST")
+        self.run_("overview"), self.run_("export")
+        p = self.png()
+        self.assertEqual(self.code("original", i), "NO_IMAGE")
+        self.assertEqual(self.code("original", i, "--image", p, "--seen", "index"), "BAD_VALUE")
+        self.assertEqual(self.run_("original", i, "--image", p, "--link", "https://archive.example/scan")["level"], "original")
+        self.assertEqual(self.code("original", i, "--why", "oops"), "EXISTS")
+        self.assertEqual(self.run_("originals")["finds"], [])
+        self.assertNotIn("originals_to_read", self.run_("status"))
         self.run_("confirm", i, "--user-said-yes")
         self.assertEqual(self.run_("status")["confirmed"], 1)
+
+    def png(self):
+        p = os.path.join(self.t.name, "entry.png")
+        Path(p).write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 50)
+        return p
+
+    def test_original_impossible(self):
+        q, s = self.case(), self.yellow()
+        base = ("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/p1", "--seen")
+        a = self.run_(*base, "index", "--years", "1850")["id"]
+        self.assertEqual(self.run_("original", a, "--why", "locked")["level"], "index")
+        out = self.run_("originals")
+        self.assertEqual((out["to_read"], out["finds"][0]["why"]), (0, "locked"))
+        self.run_("question-close", q, "--answer", "maybe")
+        self.run_("question-reopen", q, "--reason", "x")
+        self.assertEqual(self.code("confirm", a, "--user-said-yes"), "ORIGINAL_FIRST")
+        b = self.run_(*base, "original", "--why", "no picture possible", "--years", "1851")["id"]
+        self.assertEqual(self.run_("originals")["finds"][1]["level"], "read")
+        self.assertEqual(self.run_("original", b, "--image", self.png())["level"], "original")
+        c = self.run_(*base, "index", "--years", "1852")["id"]
+        self.run_("refute", "search", c, "--reason", "the record says something else")
+        self.assertEqual(self.run_("originals")["to_read"], 0)
+        self.assertEqual(self.code("original", c, "--why", "x"), "NOT_FOUND_ENTRY")
+        self.assertEqual(self.code("confirm", c, "--user-said-yes"), "REFUTED")
+        d = self.run_(*base, "index", "--years", "1853", "--image", self.png())["id"]        # a picture of the index proves nothing
+        self.assertEqual(self.code("original", d, "--seen", "original", "--why", "looked"), "NO_IMAGE")
+        self.assertEqual(self.code("confirm", d, "--user-said-yes"), "ORIGINAL_FIRST")
+
+    def test_family_and_older_finds(self):
+        q, s = self.case(), self.yellow()
+        home = next(x["id"] for x in self.run_("source-list", "Family papers")["sources"] if x["name"].startswith("Family papers"))
+        a = self.run_("log", "--question", q, "--source", home, "--result", "found", "--note", "aunt says so")["id"]
+        self.run_("confirm", a, "--user-said-yes")
+        self.assertEqual(self.code("original", a, "--why", "x"), "BAD_VALUE")
+        b = self.run_("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/p", "--seen", "index", "--why", "locked")["id"]
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        db.execute("DROP TABLE proof"), db.commit(), db.close()
+        self.assertEqual(self.run_("status")["originals_to_read"], {"total": 1, "finds": [b]})     # made by an older version: still to be read
+        self.assertEqual(self.run_("original", b, "--image", self.png())["level"], "original")
 
     def test_image_once(self):
         q, s = self.case(), self.yellow()
         p = os.path.join(self.t.name, "a.png")
         Path(p).write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 50)
         for page in "12":
-            self.run_("log", "--question", q, "--source", s, "--result", "found", "--pages", page, "--image", p)
+            self.run_("log", "--question", q, "--source", s, "--result", "found", "--pages", page, "--image", p, "--seen", "original")
         self.assertEqual(len(os.listdir(os.path.join(self.dir, "evidence"))), 1)
         Path(p).write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 1100000)
         self.assertEqual(self.code("log", "--question", q, "--source", s, "--result", "found", "--image", p), "IMAGE_TOO_BIG")
@@ -1022,7 +1081,7 @@ class Books(Base):
         self.assertEqual(self.run_("books")["total"], 1)
 
     def test_read_needs_years(self):
-        self.assertEqual(self.code("log", "--question", self.q, "--source", 2, "--result", "found", "--link", "https://e.example/", "--place", "A", "--complete"), "NO_SCOPE")
+        self.assertEqual(self.code("log", "--question", self.q, "--source", 2, "--result", "found", "--link", "https://e.example/", "--seen", "index", "--place", "A", "--complete"), "NO_SCOPE")
         self.assertEqual(self.code("log", "--question", self.q, "--source", 2, "--result", "not_found", "--years", "1", "--place", "A", "--complete", "--missing", "x"), "BAD_VALUE")
         self.assertEqual(self.code("book-add", "--place", "A", "--state", "read"), "NO_SCOPE")
 

@@ -7,8 +7,9 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
+SEEN = ("original", "index")
 LIGHTS = ("green", "yellow", "red", "unknown")
 # Sites whose terms forbid automated access. Always red; only the user can allow one, for themselves (source-allow).
 RED_SITES = ("familysearch.org", "matricula-online.eu", "geni.com")
@@ -56,6 +57,9 @@ CREATE TABLE history(id INTEGER PRIMARY KEY, at TEXT NOT NULL, tbl TEXT NOT NULL
 BOOKS = """CREATE TABLE IF NOT EXISTS book(id INTEGER PRIMARY KEY, place TEXT NOT NULL, faith TEXT, record TEXT, years TEXT,
   state TEXT NOT NULL CHECK(state IN('read','partly','open','blocked','offline')), missing TEXT, link TEXT,
   search INTEGER REFERENCES search(id), created TEXT NOT NULL)"""        # also added to older research books
+# How a find was seen: the record itself, or only an index. One row per search, same number. Also added to older research books.
+PROOF = """CREATE TABLE IF NOT EXISTS proof(id INTEGER PRIMARY KEY REFERENCES search(id),
+  seen TEXT NOT NULL CHECK(seen IN('original','index')), why TEXT, at TEXT NOT NULL)"""
 
 
 class Refused(Exception):
@@ -174,6 +178,10 @@ def plain(text):
     return unicodedata.normalize("NFC", re.sub("[\u0300-\u036f]", "", text))
 
 
+def has_proof(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='proof'").fetchone())
+
+
 def has_books(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='book'").fetchone()
 
@@ -195,9 +203,10 @@ class Book:
             db.close()
             raise Refused("OTHER_VERSION", "This research book belongs to another version of the helper. Nothing was changed.")
         db.execute("PRAGMA foreign_keys=ON")
-        if not has_books(db):
-            with contextlib.suppress(sqlite3.OperationalError):     # a write-protected book can still be read
-                db.execute(BOOKS)
+        for there, table in ((has_books, BOOKS), (has_proof, PROOF)):
+            if not there(db):
+                with contextlib.suppress(sqlite3.OperationalError):     # a write-protected book can still be read
+                    db.execute(table)
         return db
 
     @contextlib.contextmanager
@@ -450,6 +459,9 @@ def cmd_question_add(book, a):
 
 def cmd_question_close(book, a):
     with book.write() as db:
+        todo = [f["id"] for f in finds(db) if f["question"] == a.id and f["todo"]]
+        if todo:
+            raise Refused("ORIGINAL_FIRST", "Some finds were only seen in an index.", finds=todo, instead="Read the records now (see 'original'), or say why that is impossible.")
         change(db, "question", a.id, "answer", short(a.answer, "answer"), "closed")
         change(db, "question", a.id, "status", "closed", "closed")
     return dict(id=a.id)
@@ -753,6 +765,80 @@ def take_image(book, path):
     return data, digest, f"evidence/{digest[:16]}{ext}"
 
 
+def finds(db):
+    """Every find that still counts, and how well it is proven:
+    original = read in the record, picture kept; read = read, no picture; index = only an index, a transcript or a tree; family = told or shown at home."""
+    proof = {r["id"]: r for r in db.execute("SELECT * FROM proof")} if has_proof(db) else {}
+    out = []
+    for s in db.execute("SELECT s.*, o.host, o.name, q.text, p.name AS person FROM search s JOIN source o ON o.id=s.source JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person"
+                        " WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id").fetchall():
+        p = proof.get(s["id"])
+        if s["host"] == "family.invalid":
+            level = "family"
+        elif p is None:                         # logged before version 0.3.0
+            level = "original" if s["image"] else "index"
+        else:
+            level = "index" if p["seen"] == "index" else "original" if s["image"] else "read"
+        out.append(dict(id=s["id"], question=s["question"], person=s["person"], text=s["text"], source=s["name"], link=s["link"], level=level,
+                        why=p and p["why"], todo=level == "index" and not (p and p["why"])))
+    return out
+
+
+def put_proof(db, sid, seen, why, reason):
+    if db.execute("SELECT 1 FROM proof WHERE id=?", (sid,)).fetchone():
+        for f, v in (("seen", seen), ("why", why)):
+            change(db, "proof", sid, f, v, reason)
+    else:
+        db.execute("INSERT INTO proof(id,seen,why,at) VALUES(?,?,?,?)", (sid, seen, why, now().isoformat()))
+
+
+def keep_image(book, image):
+    os.makedirs(book.sub("evidence"), exist_ok=True)
+    target = book.sub(*image[2].split("/"))
+    if not os.path.exists(target):
+        with open(target + ".tmp", "wb") as f:
+            f.write(image[0])
+        os.replace(target + ".tmp", target)
+
+
+ORIGINAL_NOW = "Only an index so far: a hint, not a proof. Open the record itself now, read it and keep one picture of the entry: original {0} --image FILE. Impossible? original {0} --why REASON. The record says something else? refute search {0}."
+
+
+def cmd_original(book, a):
+    """A find from an index: the record itself was read now, or cannot be read."""
+    image, why = take_image(book, a.image) if a.image else None, short((a.why or "").strip() or None, "why")
+    if a.link:
+        host_of(a.link)
+    need(image or why, "NO_IMAGE", "Give the picture of the entry (--image), or say why there is none (--why).")
+    seen = a.seen or ("original" if image else "index")
+    need(not (image and seen == "index"), "BAD_VALUE", "A picture here must show the record itself. Only the index? Leave out --image and say --why the record cannot be read.")
+    with book.write() as db:
+        s = row(db, "search", a.id)
+        need(s["result"] == "found" and not s["refuted"], "NOT_FOUND_ENTRY", "Only a find that still counts.")
+        level = next(f["level"] for f in finds(db) if f["id"] == a.id)
+        need(level != "family", "BAD_VALUE", "Family papers need no other original.")
+        need(image or level != "original", "EXISTS", "The record and its picture are already there. Wrong? refute search.")
+        need(image or seen == "index" or not s["image"], "NO_IMAGE", "The picture kept so far shows only the index. Give one of the record itself (--image).")
+        if image:
+            keep_image(book, image)
+            change(db, "search", a.id, "image", image[2], "original read")
+            change(db, "search", a.id, "image_hash", image[1], "original read")
+        if a.link:
+            change(db, "search", a.id, "link", a.link, "original read")
+        put_proof(db, a.id, seen, why, "original read" if seen == "original" else "original not readable")
+        level = next(f["level"] for f in finds(db) if f["id"] == a.id)
+    return dict(id=a.id, level=level)
+
+
+def cmd_originals(book, a):
+    """Which finds rest on an index only?"""
+    with book.read() as db:
+        rows = [f for f in finds(db) if f["level"] in ("index", "read")]
+    todo = [f for f in rows if f["todo"]]
+    return dict(to_read=len(todo), finds=[{k: v for k, v in f.items() if v is not None} for f in (todo + [f for f in rows if not f["todo"]])[:60]],
+                message="to_read: open the record itself, then 'original ID'. The others have a reason why not.")
+
+
 def cmd_log(book, a):
     key = scope_key(a.years, a.pages, a.spellings, a.place, a.faith, a.record)
     link, image = a.link, None
@@ -766,6 +852,8 @@ def cmd_log(book, a):
         need(a.note, "NO_PROOF", "Note who says so or which paper shows it.")
     elif a.result == "found":
         need(link or image, "NO_PROOF", "A find counts only with a link or an image. Otherwise keep it as a note in not_found.")
+        need(a.seen, "SEEN", "Did you read the record itself (--seen original) or only an index, a transcript or someone's tree (--seen index)?")
+        need(a.seen == "index" or image or (a.why or "").strip(), "NO_IMAGE", "Read in the record? Keep one picture of the entry (--image). Really impossible? --why REASON.")
     need(a.place or not (a.faith or a.record or a.missing or a.complete), "NO_PLACE", "A book entry needs --place.")
     need(not a.complete or a.years, "NO_SCOPE", "--complete needs --years: which years were read from first to last page?")
     need(not (a.complete and a.missing), "BAD_VALUE", "Either --complete or --missing.")
@@ -777,12 +865,7 @@ def cmd_log(book, a):
         if old and old["result"] in ("found", "not_found") and not a.again:
             raise Refused("DUPLICATE", "This has been searched already.", instead="If this is really something new, add --again REASON.", earlier=dict(old))
         if image:
-            os.makedirs(book.sub("evidence"), exist_ok=True)
-            target = book.sub(*image[2].split("/"))
-            if not os.path.exists(target):
-                with open(target + ".tmp", "wb") as f:
-                    f.write(image[0])
-                os.replace(target + ".tmp", target)
+            keep_image(book, image)
         cur = db.execute("INSERT INTO search(question,source,scope_key,years,pages,spellings,result,note,link,image,image_hash,repeat_reason,at)"
                          " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (q["id"], s["id"], key, a.years, a.pages, a.spellings, a.result, short(a.note), link,
                                                                  image and image[2], image and image[1], short(a.again, "again"), now().isoformat()))
@@ -790,8 +873,12 @@ def cmd_log(book, a):
         if a.place:
             state = "blocked" if a.result in ("blocked", "unreadable") else "read" if a.complete else "partly"
             out["book"] = put_book(db, a.place, a.faith, a.record, a.years, state, a.missing, link, cur.lastrowid)
+        if a.result == "found" and not family:
+            put_proof(db, out["id"], a.seen, short((a.why or "").strip() or None, "why"), "logged")
     if a.result == "found":
         out["message"] = "Saved as a lead. It counts only after the user has looked at it and confirmed."
+        if not family and a.seen == "index" and not (a.why or "").strip():
+            out["message"] = ORIGINAL_NOW.format(out["id"])
     return out
 
 
@@ -874,6 +961,10 @@ def cmd_confirm(book, a):
     need(a.user_said_yes, "ASK_USER", "Only the user confirms a find, after looking at it.")
     with book.write() as db:
         need(row(db, "search", a.id)["result"] == "found", "NOT_FOUND_ENTRY", "Only finds can be confirmed.")
+        level = next((f["level"] for f in finds(db) if f["id"] == a.id), None)
+        need(level, "REFUTED", "This find was marked as wrong.")
+        if level in ("index", "read"):
+            raise Refused("ORIGINAL_FIRST", "No picture of the record itself: this stays a lead, it cannot be proven.", instead="Read the record and keep a picture (see 'original'). Impossible? Then it stays uncertain, say so.")
         change(db, "search", a.id, "confirmed", now().isoformat(), "user confirmed")
     return dict(id=a.id)
 
@@ -882,7 +973,8 @@ def cmd_done(book, a):
     """Was this searched already?"""
     with book.read() as db:
         rows = db.execute("SELECT s.*, o.name FROM search s JOIN source o ON o.id=s.source WHERE question=? AND (? IS NULL OR source=?) ORDER BY s.id DESC", (a.question, a.source, a.source)).fetchall()
-    return dict(total=len(rows), searches=[{k: r[k] for k in ("id", "name", "years", "pages", "spellings", "result", "note", "link", "confirmed", "refuted", "at")} for r in rows[:20]])
+        level = {f["id"]: f["level"] for f in finds(db)}
+    return dict(total=len(rows), searches=[dict({k: r[k] for k in ("id", "name", "years", "pages", "spellings", "result", "note", "link", "confirmed", "refuted", "at")}, **({"seen": level[r["id"]]} if r["id"] in level else {})) for r in rows[:20]])
 
 
 def cmd_handround(book, a):
@@ -1005,6 +1097,9 @@ def cmd_status(book, a):
                    searches=count("SELECT count(*) FROM search"), confirmed=count("SELECT count(*) FROM search WHERE confirmed IS NOT NULL AND refuted IS NULL"),
                    leads=count("SELECT count(*) FROM search WHERE result='found' AND confirmed IS NULL AND refuted IS NULL"), sources=count("SELECT count(*) FROM source"),
                    settings=settings(db))
+        todo = [f["id"] for f in finds(db) if f["todo"]]
+        if todo:
+            out["originals_to_read"] = dict(total=len(todo), finds=todo[:10])
         second = out["settings"]["second_backup"]
         last = db.execute("SELECT value FROM setting WHERE key='second_backup_at'").fetchone()
         out["settings"].pop("second_backup_at", None), out["settings"].pop("session_start", None)
@@ -1021,14 +1116,16 @@ def cmd_overview(book, a):
     s = cmd_status(book, a)
     e = lambda x: html.escape(str(x or ""))
     with book.read() as db:
-        finds = db.execute("SELECT s.*,q.text,o.name,p.birth,p.death,p.deceased,p.latest_birth FROM search s JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person JOIN source o ON o.id=s.source WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id DESC LIMIT 5").fetchall()
+        last = db.execute("SELECT s.*,q.text,o.name,p.birth,p.death,p.deceased,p.latest_birth FROM search s JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person JOIN source o ON o.id=s.source WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id DESC LIMIT 5").fetchall()
         books = book_rows(db)
-    finds = [f for f in finds if not may_be_living(f)]
+        level = {f["id"]: f["level"] for f in finds(db)}
+    last = [f for f in last if not may_be_living(f)]
+    how = {"original": "&#128247;", "read": "&#128214;", "index": "&#128209;", "family": "&#127968;"}      # camera, book, index cards, house
     sign = {"read": "&#10003;", "partly": "&#9680;", "open": "&#9675;", "blocked": "&#9888;", "offline": "&#10005;"}
     bo = "".join(f"<tr><td>{sign[b['state']]}<td>{e(b['place'])}<td>{e(b['faith'])}<td>{e(b['record'])}<td>" + (f"<a href=\"{e(b['link'])}\">{e(b['years'] or '?')}</a>" if b["link"] else e(b["years"])) + f"<td><small>{e(b['missing'])}</small></tr>" for b in books)
     bo = f"<h2>&#128214; {sum(b['state'] == 'read' for b in books)} {sign['read']} &nbsp; {sum(b['state'] == 'partly' for b in books)} {sign['partly']} &nbsp; {sum(b['state'] == 'open' for b in books)} {sign['open']} &nbsp; {sum(b['state'] in ('blocked', 'offline') for b in books)} {sign['offline']}</h2><table>{bo}</table>" if books else ""
     li = "".join(f"<li>{e(q['text'])} <small>({e(q['person'])}, {q['searches']}&times;)</small></li>" for q in s["questions"] if not q["maybe_living"]) or "<li>&ndash;</li>"
-    fi = "".join(f"<li>{'&#10003;' if f['confirmed'] else '?'} {e(f['text'])}: {e(f['note'])} " + (f"<a href=\"{e(f['link'])}\">{e(f['name'])}</a>" if f["link"] else e(f["name"])) + "</li>" for f in finds) or "<li>&ndash;</li>"
+    fi = "".join(f"<li>{'&#10003;' if f['confirmed'] else '?'} {how[level[f['id']]]} {e(f['text'])}: {e(f['note'])} " + (f"<a href=\"{e(f['link'])}\">{e(f['name'])}</a>" if f["link"] else e(f["name"])) + "</li>" for f in last) or "<li>&ndash;</li>"
     page = f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ancestor Helper</title>
 <style>body{{font:17px system-ui;max-width:44rem;margin:2rem auto;padding:0 1rem;color-scheme:light dark}}table{{border-collapse:collapse}}td{{padding:.2rem .8rem .2rem 0;vertical-align:top}}</style>
 <h1>{e(a.title)}</h1><p>{s['persons']} &#128100; &nbsp; {s['confirmed']} &#10003; &nbsp; {s['leads']} ? &nbsp; {s['open_questions']} &#128269;</p>
@@ -1047,7 +1144,7 @@ def cmd_export(book, a):
         living = set() if a.with_living else {r["id"] for r in db.execute("SELECT * FROM person") if may_be_living(r)}
         hidden_q = {r["id"] for r in db.execute("SELECT id,person FROM question") if r["person"] in living}
         hidden_s = {r["id"] for r in db.execute("SELECT id,question FROM search") if r["question"] in hidden_q}
-        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()):
+        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()):
             rows = db.execute(f"SELECT * FROM {t}")
             path = book.sub("export", t + ".csv")
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -1060,9 +1157,9 @@ def cmd_export(book, a):
                         r = {k: v if k in ("id", "created") else "living" if k == "name" else None for k, v in r.items()}
                     if t == "question" and r["id"] in hidden_q or t == "search" and r["question"] in hidden_q:
                         continue
-                    if t == "book" and r["search"] in hidden_s:
+                    if t == "book" and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
                         continue
-                    if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q):
+                    if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q or r["tbl"] in ("search", "proof") and r["row"] in hidden_s):
                         continue
                     w.writerow(["'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v else v for v in r.values()])
             files.append(path)
@@ -1357,7 +1454,9 @@ def parser():
     cmd("unblock", cmd_unblock, R("--source", **num), R("--reason"), yes)
     cmd("captcha-solved", cmd_captcha_solved, R("--source", **num), A("--browser", choices=BROWSERS), yes)
     cmd("log", cmd_log, R("--question", **num), R("--source", **num), R("--result", choices=RESULTS), A("--years"), A("--pages"), A("--spellings"), A("--note"), A("--link"), A("--image"), A("--again"),
-        A("--place"), A("--faith"), A("--record"), A("--missing"), A("--complete", action="store_true"))
+        A("--place"), A("--faith"), A("--record"), A("--missing"), A("--complete", action="store_true"), A("--seen", choices=SEEN), A("--why"))
+    cmd("original", cmd_original, A("id", **num), A("--image"), A("--why"), A("--link"), A("--seen", choices=SEEN))
+    cmd("originals", cmd_originals)
     cmd("book-add", cmd_book_add, R("--place"), A("--faith"), A("--record"), A("--years"), A("--state", choices=BOOK_STATES, default="open"), A("--missing"), A("--link"), A("--search", **num))
     cmd("book-set", cmd_book_set, A("id", **num), R("--field", choices=("place", "faith", "record", "years", "missing")), R("--value"), R("--reason"))
     cmd("book-state", cmd_book_state, A("id", **num), A("state", choices=BOOK_STATES), R("--reason"))

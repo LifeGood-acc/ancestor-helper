@@ -4,7 +4,7 @@ These rules come from real research. Several were learned from the MIT-licensed 
 
 ## Order
 1. **Newest record first.** Death, then marriage, then birth. Later records name parents and birth places. Do not read hundreds of pages hoping for a birth.
-2. **Index before book.** An index gives volume and page, even when the book itself is offline. Then that page number makes a good request to the archive.
+2. **Index before book.** An index gives volume and page, even when the book itself is offline. Then that page number makes a good request to the archive. But the index only shows the way: read the record itself and keep a picture before you believe it.
 3. **Locate, then read.** Open two pages, work out how image number and entry number relate, jump there.
 4. **Search the whole family.** Baptisms, marriages and deaths of all children and siblings.
 5. **Duplicates.** Is the original unreadable or missing? Ask for a second copy, a bishop's or court copy, a microfilm, a civil register.
