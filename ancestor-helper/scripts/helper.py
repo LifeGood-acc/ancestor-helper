@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -18,8 +18,8 @@ RED_SITES = ("familysearch.org", "matricula-online.eu", "geni.com")
 RED_BRANDS = ("ancestry", "myheritage")          # every country domain
 SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "0", "error_pause_minutes": "5",
             "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "session_start": ""}
-LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 300, 1024 * 1024, 30
-BOOK_PAGES, NOTES_MAX = 50, 20 * 1024 * 1024
+LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 1000, 1024 * 1024, 30
+BOOK_PAGES, NOTES_MAX = 500, 20 * 1024 * 1024        # one book or film at a time; pauses and daily limits still apply
 NEAR = 250                      # notes: all words within this many characters
 BOOK_KEY = ("place", "faith", "record", "years")
 BOOK_STATES = ("read", "partly", "open", "blocked", "offline")
@@ -62,6 +62,14 @@ BOOKS = """CREATE TABLE IF NOT EXISTS book(id INTEGER PRIMARY KEY, place TEXT NO
 # How a find was seen: the record itself, or only an index. One row per search, same number. Also added to older research books.
 PROOF = """CREATE TABLE IF NOT EXISTS proof(id INTEGER PRIMARY KEY REFERENCES search(id),
   seen TEXT NOT NULL CHECK(seen IN('original','index')), why TEXT, at TEXT NOT NULL)"""
+# Added in 0.4.0, also to older research books: how to read a source, who works on a question, hypotheses with evidence.
+EXTRA = ("""CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTEGER NOT NULL REFERENCES source(id), text TEXT NOT NULL, at TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS owner(question INTEGER PRIMARY KEY REFERENCES question(id), line TEXT, session TEXT, at TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS hypothesis(id INTEGER PRIMARY KEY, question INTEGER NOT NULL REFERENCES question(id), text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','likely','refuted','proven')), created TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY, hypothesis INTEGER NOT NULL REFERENCES hypothesis(id),
+  side TEXT NOT NULL CHECK(side IN('for','against')), text TEXT NOT NULL, search INTEGER REFERENCES search(id), link TEXT, at TEXT NOT NULL)""")
+HYPO_STATES = ("open", "likely", "refuted", "proven")
 
 
 class Refused(Exception):
@@ -209,6 +217,9 @@ class Book:
             if not there(db):
                 with contextlib.suppress(sqlite3.OperationalError):     # a write-protected book can still be read
                     db.execute(table)
+        for table in EXTRA:
+            with contextlib.suppress(sqlite3.OperationalError):
+                db.execute(table)
         return db
 
     @contextlib.contextmanager
@@ -494,10 +505,77 @@ def add_source(db, name, url, light="unknown", place=None, years=None, evidence=
     return cur.lastrowid, light, True
 
 
+class SameHost(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            raise urllib.error.HTTPError(newurl, code, "redirect to another site", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_text(url):
+    """robots.txt only. No redirect to another site."""
+    req = urllib.request.Request(url, headers={"User-Agent": f"ancestor-helper/{VERSION}"})
+    with urllib.request.build_opener(SameHost).open(req, timeout=10) as r:
+        return r.read(200_000).decode("utf-8-sig", "replace")
+
+
+ROBOTS_MAX = 200
+
+
+def robots_rules(url):
+    """What a site's robots.txt closes for this helper: its own group if there is one, else the group for all robots (User-agent: *).
+    {} = no robots.txt (404, nothing closed); None = could not be read."""
+    u = urllib.parse.urlsplit(url)
+    try:
+        text = fetch_text(f"{u.scheme or 'https'}://{u.netloc}/robots.txt")
+    except urllib.error.HTTPError as e:
+        return {} if e.code in (404, 410) else None
+    except Exception:
+        return None
+    groups, agents, rules, open_group = {}, [], None, False
+    for line in text.lstrip("\ufeff").splitlines():
+        k, _, v = line.split("#")[0].strip().partition(":")
+        k, v = k.strip().lower(), v.strip()
+        if k == "user-agent":
+            if not open_group:
+                agents, rules, open_group = [], dict(disallow=[], allow=[], crawl_delay=None), True
+            agents.append(v.lower())
+            for ag in agents:
+                groups.setdefault(ag, rules)
+        elif k in ("disallow", "allow", "crawl-delay") and rules is not None:
+            open_group = False
+            if k == "crawl-delay":
+                rules["crawl_delay"] = v
+            elif v:
+                rules[k].append(v)
+    g = next((g for ag, g in groups.items() if ag and ag != "*" and "ancestor-helper".startswith(ag)), None) or groups.get("*") or dict(disallow=[], allow=[], crawl_delay=None)
+    out = {k: v[:ROBOTS_MAX] if isinstance(v, list) else v for k, v in g.items()}
+    if any(len(v) > ROBOTS_MAX for v in g.values() if isinstance(v, list)):
+        out["truncated"] = True
+    return out
+
+
 def cmd_source_add(book, a):
     with book.write() as db:
         sid, light, new = add_source(db, a.name, a.url, a.light, a.place, a.years, a.evidence, None, a.access, a.note, a.methods or "api", a.terms_read)
-    return dict(id=sid, light=light, new=new)
+        out = dict(id=sid, light=light, new=new)
+        if a.user_said_yes and light == "yellow" and not forbidden(host_of(a.url)):
+            change(db, "source", sid, "confirmed", now().isoformat(), "user confirmed when adding")
+            out["confirmed"] = True
+    if a.check_robots:
+        with book.read() as db:
+            s = row(db, "source", sid)
+            h = db.execute("SELECT * FROM host WHERE host=?", (s["host"],)).fetchone()
+        if s["light"] == "red" or forbidden(s["host"]) or h and (h["banned"] or h["captcha"] or h["pause_until"] and dt.datetime.fromisoformat(h["pause_until"]) > now()):
+            out["robots"] = "not checked: this site is closed or paused for the helper"
+            return out
+        rules = robots_rules(a.url)
+        out["robots"] = rules if rules is not None else "robots.txt not readable"
+        if rules == {}:
+            out["robots"] = "no robots.txt: it closes nothing"
+        elif rules:
+            out["message"] = "Never open paths under disallow (search pages, zoom views and downloads are typical). Save a working way to read this site: source-howto."
+    return out
 
 
 def cmd_source_light(book, a):
@@ -575,7 +653,8 @@ def cmd_source_revoke(book, a):
 def cmd_source_list(book, a):
     with book.read() as db:
         out = [dict(id=r["id"], name=r["name"], url=r["url"], light=r["light"], place=r["place"], years=r["years"], access=r["access"],
-                    confirmed=bool(r["confirmed"]), useful=r["useful"], note=r["note"], recheck=stale(r)) for r in db.execute("SELECT * FROM source ORDER BY id")
+                    confirmed=bool(r["confirmed"]), allowed_by_user=bool(r["light"] == "red" and r["confirmed"]), methods=r["methods"], useful=r["useful"], note=r["note"], recheck=stale(r))
+               for r in db.execute("SELECT * FROM source ORDER BY id")
                if not a.query or "world" in norm(r["place"]).split() or any(w in norm(f"{r['name']} {r['place']} {r['url']}").split() for w in norm(a.query).split())]
     return dict(total=len(out), sources=out[:20])
 
@@ -666,7 +745,8 @@ def gate(db, sid, qid, method, pages=1, browser=None):
         if method == "api":
             hand("BROWSER_ONLY", "In the grey zone the helper only uses the visible browser.", "Use the browser.")
     if s["light"] == "green" and method != "api" and s["methods"] != "browser":
-        hand("API_ONLY", "This source is released for its official interface only.", "Use the interface, or give the user the link.")
+        hand("API_ONLY", "This source is released for its official interface only.",
+             f"Use the interface, or give the user the link. If its terms also allow the browser: source-light {sid} green --methods browser --terms-read --evidence PAGE.")
     t = now()
     begun = cfg["session_start"] and dt.datetime.fromisoformat(cfg["session_start"])
     if begun and t - begun < dt.timedelta(hours=6) and cfg["minutes"] != "until_answer" and t > begun + dt.timedelta(minutes=int(cfg["minutes"])):
@@ -695,13 +775,112 @@ def gate(db, sid, qid, method, pages=1, browser=None):
     return s, pages
 
 
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def howtos(db, sid):
+    if not has_table(db, "howto"):
+        return []
+    return [r["text"] for r in db.execute("SELECT text FROM howto WHERE source=? ORDER BY id DESC LIMIT 5", (sid,))]
+
+
+def owner_of(db, qid):
+    if not has_table(db, "owner"):
+        return None
+    r = db.execute("SELECT line, session FROM owner WHERE question=?", (qid,)).fetchone()
+    return {k: r[k] for k in ("line", "session") if r[k]} if r else None
+
+
 def cmd_gate(book, a):
     with book.write() as db:
         s, n = gate(db, a.source, a.question, a.method, a.pages, a.browser)
         pause = int(settings(db)["delay_seconds"])
+        how, who = howtos(db, a.source), owner_of(db, a.question)
     apart = f", at least {pause} seconds apart" if pause else ""
     what = "One page on this site." if n == 1 else f"{n} pages of one book on this site, one after the other{apart}. Stop at the first sign of trouble."
-    return dict(allowed=True, pages=n, url=s["url"], host=s["host"], message=what + " Do not open another site. Report every block with 'blocked'.")
+    out = dict(allowed=True, pages=n, url=s["url"], host=s["host"], message=what + " Do not open another site. Report every block with 'blocked'.")
+    if how:
+        out["howto"] = how
+    if who:
+        out["owner"] = who
+    return out
+
+
+def cmd_source_howto(book, a):
+    """Save a way of reading this source that worked (URL pattern, zoom, page numbering). Shown again at every gate."""
+    text = need((a.text or "").strip(), "NO_TEXT", "What works on this site?")
+    with book.write() as db:
+        row(db, "source", a.source)
+        cur = db.execute("INSERT INTO howto(source,text,at) VALUES(?,?,?)", (a.source, short(text, "text"), now().isoformat()))
+        return dict(id=cur.lastrowid, howto=howtos(db, a.source))
+
+
+def cmd_question_owner(book, a):
+    """Which family line and which session work on this question, so that two sessions do not search the same."""
+    need(a.line or a.session, "NO_VALUE", "Give --line and/or --session.")
+    with book.write() as db:
+        row(db, "question", a.question)
+        db.execute("INSERT INTO owner(question,line,session,at) VALUES(?,?,?,?) ON CONFLICT(question) DO UPDATE SET line=coalesce(excluded.line,line),"
+                   " session=coalesce(excluded.session,session), at=excluded.at", (a.question, short(a.line, "line"), short(a.session, "session"), now().isoformat()))
+        return dict(question=a.question, owner=owner_of(db, a.question))
+
+
+def hypo_view(db, h):
+    ev = [dict(e) for e in db.execute("SELECT id, side, text, search, link FROM evidence WHERE hypothesis=? ORDER BY id", (h["id"],))]
+    clean = lambda e: {k: v for k, v in e.items() if v is not None}
+    return dict(id=h["id"], question=h["question"], text=h["text"], status=h["status"],
+                evidence_for=[clean(e) for e in ev if e["side"] == "for"], evidence_against=[clean(e) for e in ev if e["side"] == "against"])
+
+
+def cmd_hypothesis_add(book, a):
+    """A guess to be tested, for example 'X and Y are the parents'. Never a find."""
+    with book.write() as db:
+        q = row(db, "question", a.question)
+        need(q["status"] == "open", "QUESTION_CLOSED", "This question is already answered.")
+        cur = db.execute("INSERT INTO hypothesis(question,text,created) VALUES(?,?,?)", (a.question, short(need(a.text.strip(), "NO_TEXT", "What is the guess?"), "text"), now().isoformat()))
+    return dict(id=cur.lastrowid, message="A hypothesis is not a find. Add evidence for and against with hypothesis-evidence.")
+
+
+def cmd_hypothesis_evidence(book, a):
+    if a.link:
+        host_of(a.link)
+    with book.write() as db:
+        h = row(db, "hypothesis", a.id)
+        if a.search:
+            need(row(db, "search", a.search)["question"] == h["question"], "OTHER_QUESTION", "This search belongs to another question.")
+        db.execute("INSERT INTO evidence(hypothesis,side,text,search,link,at) VALUES(?,?,?,?,?,?)",
+                   (a.id, a.side, short(need(a.text.strip(), "NO_TEXT", "What speaks for or against it?"), "text"), a.search, a.link, now().isoformat()))
+        return hypo_view(db, h)
+
+
+def cmd_hypothesis_set(book, a):
+    with book.write() as db:
+        h = row(db, "hypothesis", a.id)
+        if a.status == "proven":
+            ids = {e["search"] for e in db.execute("SELECT search FROM evidence WHERE hypothesis=? AND side='for' AND search IS NOT NULL", (a.id,))}
+            levels = {f["id"]: f["level"] for f in finds(db) if f["id"] in ids}
+            need(any(v in ("original", "read", "family") for v in levels.values()), "NO_PROOF",
+                 "proven needs a find of this question read in the record itself (hypothesis-evidence --search ID). An index alone is a hint: 'original ID' first.")
+            need(a.user_said_yes, "ASK_USER", "Show the user the evidence for and against; call again with --user-said-yes after they agree.")
+        change(db, "hypothesis", a.id, "status", a.status, a.reason)
+        out = hypo_view(db, row(db, "hypothesis", a.id))
+        if a.status in ("proven", "likely") and out["evidence_against"]:
+            out["message"] = "Evidence against is still open: explain it in the report."
+        return out
+
+
+def hidden_questions(db):
+    return {q["id"] for q in db.execute("SELECT id,person FROM question") if off_limits(row(db, "person", q["person"]))}
+
+
+def cmd_hypotheses(book, a):
+    with book.read() as db:
+        if not has_table(db, "hypothesis"):
+            return dict(total=0, hypotheses=[])
+        hidden = hidden_questions(db)
+        rows = [h for h in db.execute("SELECT * FROM hypothesis WHERE (? IS NULL OR question=?) ORDER BY id", (a.question, a.question)) if h["question"] not in hidden]
+        return dict(total=len(rows), hypotheses=[hypo_view(db, h) for h in rows[:30]], **({"hidden_living": True} if hidden else {}))
 
 
 def captcha_free(mark):
@@ -1010,7 +1189,8 @@ def cmd_done(book, a):
     with book.read() as db:
         rows = db.execute("SELECT s.*, o.name FROM search s JOIN source o ON o.id=s.source WHERE question=? AND (? IS NULL OR source=?) ORDER BY s.id DESC", (a.question, a.source, a.source)).fetchall()
         level = {f["id"]: f["level"] for f in finds(db)}
-    return dict(total=len(rows), searches=[dict({k: r[k] for k in ("id", "name", "years", "pages", "spellings", "result", "note", "link", "confirmed", "refuted", "at")}, **({"seen": level[r["id"]]} if r["id"] in level else {})) for r in rows[:20]])
+        who = owner_of(db, a.question)
+    return dict(**({"owner": who} if who else {}), total=len(rows), searches=[dict({k: r[k] for k in ("id", "name", "years", "pages", "spellings", "result", "note", "link", "confirmed", "refuted", "at")}, **({"seen": level[r["id"]]} if r["id"] in level else {})) for r in rows[:20]])
 
 
 def cmd_handround(book, a):
@@ -1034,11 +1214,16 @@ def cmd_find(book, a):
     words = need(norm(a.query).split(), "NO_QUERY", "What should I look for?")
     out = []
     with book.read() as db:
-        hidden = {q["id"] for q in db.execute("SELECT id,person FROM question") if off_limits(row(db, "person", q["person"]))}
+        hidden = hidden_questions(db)
         for t, cols in (("person", ("name", "birth", "birth_place", "death", "death_place", "note", "refuted")), ("question", ("text", "status", "answer")),
-                        ("source", ("name", "url", "place", "years", "light")), ("search", ("years", "pages", "spellings", "result", "note", "link", "confirmed", "refuted"))):
-            for r in db.execute(f"SELECT * FROM {t}"):
-                if t == "question" and r["id"] in hidden or t == "search" and r["question"] in hidden:
+                        ("source", ("name", "url", "place", "years", "light", "note")), ("search", ("source_name", "years", "pages", "spellings", "result", "note", "link", "confirmed", "refuted")),
+                        ("howto", ("source_name", "text")), ("hypothesis", ("text", "status")), ("evidence", ("side", "text", "link"))):
+            if not has_table(db, t):
+                continue
+            sql = (f"SELECT x.*, o.name AS source_name FROM {t} x JOIN source o ON o.id=x.source" if t in ("search", "howto")
+                   else "SELECT x.*, h.question FROM evidence x JOIN hypothesis h ON h.id=x.hypothesis" if t == "evidence" else f"SELECT * FROM {t}")
+            for r in db.execute(sql):
+                if t == "question" and r["id"] in hidden or t in ("search", "hypothesis", "evidence") and r["question"] in hidden:
                     continue
                 text = norm(" ".join(str(r[c] or "") for c in cols))
                 if all(w in text for w in words):
@@ -1180,6 +1365,7 @@ def cmd_export(book, a):
         living = set() if a.with_living else {r["id"] for r in db.execute("SELECT * FROM person") if may_be_living(r)}
         hidden_q = {r["id"] for r in db.execute("SELECT id,person FROM question") if r["person"] in living}
         hidden_s = {r["id"] for r in db.execute("SELECT id,question FROM search") if r["question"] in hidden_q}
+        hidden_h = {r["id"] for r in db.execute("SELECT id,question FROM hypothesis") if r["question"] in hidden_q} if has_table(db, "hypothesis") else set()
         for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()):
             rows = db.execute(f"SELECT * FROM {t}")
             path = book.sub("export", t + ".csv")
@@ -1195,7 +1381,8 @@ def cmd_export(book, a):
                         continue
                     if t == "book" and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
                         continue
-                    if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q or r["tbl"] in ("search", "proof") and r["row"] in hidden_s):
+                    if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q or r["tbl"] in ("search", "proof") and r["row"] in hidden_s
+                                            or r["tbl"] == "hypothesis" and r["row"] in hidden_h):
                         continue
                     w.writerow(["'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v else v for v in r.values()])
             files.append(path)
@@ -1481,7 +1668,15 @@ def parser():
     cmd("question-add", cmd_question_add, R("--person", **num), R("--text"))
     cmd("question-close", cmd_question_close, A("id", **num), R("--answer"))
     cmd("question-reopen", cmd_question_reopen, A("id", **num), R("--reason"))
-    cmd("source-add", cmd_source_add, R("--name"), R("--url"), A("--light", choices=LIGHTS, default="unknown"), A("--evidence"), A("--place"), A("--years"), A("--access"), A("--note"), *extra)
+    cmd("question-owner", cmd_question_owner, A("question", **num), A("--line"), A("--session"))
+    cmd("hypothesis-add", cmd_hypothesis_add, R("--question", **num), R("--text"))
+    cmd("hypothesis-evidence", cmd_hypothesis_evidence, A("id", **num), R("--side", choices=("for", "against")), R("--text"), A("--search", **num), A("--link"),
+        help="Add one point for or against a hypothesis")
+    cmd("hypothesis-set", cmd_hypothesis_set, A("id", **num), R("--status", choices=HYPO_STATES), R("--reason"), yes, help="open, likely, refuted, or proven (needs a logged find)")
+    cmd("hypotheses", cmd_hypotheses, A("--question", **num))
+    cmd("source-add", cmd_source_add, R("--name"), R("--url"), A("--light", choices=LIGHTS, default="unknown"), A("--evidence"), A("--place"), A("--years"), A("--access"), A("--note"),
+        A("--check-robots", action="store_true"), yes, *extra)
+    cmd("source-howto", cmd_source_howto, A("source", **num), R("--text"))
     cmd("source-light", cmd_source_light, A("id", **num), A("light", choices=LIGHTS), A("--evidence"), yes, *extra)
     cmd("source-useful", cmd_source_useful, A("id", **num), A("value", choices=("yes", "no")), R("--reason"))
     cmd("source-confirm", cmd_source_confirm, A("id", **num), yes)

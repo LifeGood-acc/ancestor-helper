@@ -245,7 +245,7 @@ class Log(Base):
         self.assertEqual(self.code(*link), "SEEN")
         self.assertEqual(self.code(*link, "--seen", "original"), "NO_IMAGE")
         self.assertEqual(self.code(*link, "--seen", "original", "--why", " "), "NO_IMAGE")
-        self.assertEqual(self.code(*link, "--seen", "original", "--why", "x" * 301), "TOO_LONG")
+        self.assertEqual(self.code(*link, "--seen", "original", "--why", "x" * (H.NOTE_MAX + 1)), "TOO_LONG")
         self.assertEqual(self.run_("done", "--question", q)["total"], 0)
         out = self.run_(*link, "--seen", "index")
         i = out["id"]
@@ -328,7 +328,7 @@ class Log(Base):
 
     def test_limits_and_history(self):
         q = self.case()
-        self.assertEqual(self.code("person-set", 1, "--field", "note", "--value", "x" * 301, "--reason", "t"), "TOO_LONG")
+        self.assertEqual(self.code("person-set", 1, "--field", "note", "--value", "x" * (H.NOTE_MAX + 1), "--reason", "t"), "TOO_LONG")
         self.run_("person-set", 1, "--field", "birth", "--value", "1851", "--reason", "read again")
         db = sqlite3.connect(os.path.join(self.dir, "research.db"))
         self.assertEqual(db.execute("SELECT old,reason FROM history WHERE field='birth'").fetchone(), ("1850", "read again"))
@@ -805,7 +805,7 @@ class BookReading(Base):
     def test_pages_bounds(self):
         q, s = self.case(), self.yellow()
         self.expert(s)
-        for n in (0, -1, 51):
+        for n in (0, -1, H.BOOK_PAGES + 1):
             self.assertEqual(self.code("gate", "--source", s, "--question", q, "--method", "browser", "--pages", n), "BAD_VALUE")
         self.assertEqual(self.code("gate", "--source", s, "--question", q, "--method", "api", "--pages", 2), "BAD_VALUE")
 
@@ -1110,7 +1110,7 @@ class Books(Base):
         self.assertEqual(self.code("book-add", "--place", "A", "--search", "99"), "NOT_FOUND")
 
     def test_failed_log_leaves_nothing(self):
-        self.log("--missing", "x" * 301, ok=False)
+        self.log("--missing", "x" * (H.NOTE_MAX + 1), ok=False)
         self.assertEqual((self.run_("status")["searches"], self.run_("books")["total"]), (0, 0))
 
     def test_older_book_gets_the_table(self):
@@ -1139,7 +1139,7 @@ class Books(Base):
     def test_bad_corrections(self):
         self.log(); self.log(years="1899")
         self.assertEqual(self.code("book-set", 1, "--field", "place", "--value", "!!", "--reason", "r"), "BAD_VALUE")
-        self.assertEqual(self.code("book-set", 1, "--field", "missing", "--value", "x" * 301, "--reason", "r"), "TOO_LONG")
+        self.assertEqual(self.code("book-set", 1, "--field", "missing", "--value", "x" * (H.NOTE_MAX + 1), "--reason", "r"), "TOO_LONG")
         self.assertEqual(self.code("book-set", 2, "--field", "years", "--value", "1898", "--reason", "r"), "EXISTS")
 
     @unittest.skipIf(os.name == "nt" or hasattr(os, "geteuid") and os.geteuid() == 0, "needs file rights")
@@ -1166,6 +1166,147 @@ class Books(Base):
         with open(self.run_("overview")["file"], encoding="utf-8") as f:
             page = f.read()
         self.assertIn("Musterdorf", page); self.assertNotIn("<b>x", page)
+
+
+class Version040(Base):
+    """0.4.0: book-sized gates, one-step confirm, robots.txt, howto, owner, hypotheses, find."""
+
+    def test_book_sized_gate(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        self.run_("setting", "pages_per_day", "none", "--user-said-yes")
+        self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 400)["pages"], 400)
+
+    def test_confirm_when_adding(self):
+        q = self.case()
+        self.run_("setting", "mode", "expert", "--user-said-yes")
+        s = self.run_("source-add", "--name", "Y", "--url", "https://archive.example/y", "--light", "yellow", "--evidence", "terms not readable", "--user-said-yes")
+        self.assertTrue(s["confirmed"])
+        self.assertTrue(self.gate(s["id"], q)["ok"])
+        # without the yes it still waits for the user, and a red site is never confirmed this way
+        t = self.yellow("https://other.example/z")
+        self.assertEqual(self.gate(t, q)["code"], "CONFIRM")
+        r = self.run_("source-add", "--name", "FS", "--url", "https://www.familysearch.org/x", "--light", "yellow", "--evidence", "terms not readable", "--user-said-yes")
+        self.assertEqual(r["light"], "red")
+        self.assertNotIn("confirmed", r)
+
+    def test_robots(self):
+        old = H.fetch_text
+        try:
+            H.fetch_text = lambda url: "User-agent: Googlebot\nDisallow: /all\n\nUser-agent: *\nDisallow: /search\nDisallow: /content/zoom/ # zoom\nCrawl-delay: 1\n\nUser-agent: X\nDisallow: /x\n"
+            r = self.run_("source-add", "--name", "R", "--url", "https://robots.example/a", "--check-robots")
+            self.assertEqual(r["robots"], {"disallow": ["/search", "/content/zoom/"], "allow": [], "crawl_delay": "1"})
+            # byte order mark, several agents in one group, allow lines, and the helper's own group wins
+            H.fetch_text = lambda url: "\ufeffUser-agent: Bot\nUser-agent: *\nDisallow: /\nAllow: /public/\n"
+            self.assertEqual(self.run_("source-add", "--name", "R3", "--url", "https://r3.example/a", "--check-robots")["robots"],
+                             {"disallow": ["/"], "allow": ["/public/"], "crawl_delay": None})
+            H.fetch_text = lambda url: "User-agent: *\nDisallow: /q\n\nUser-agent: ancestor-helper\nDisallow: /\n"
+            self.assertEqual(self.run_("source-add", "--name", "R4", "--url", "https://r4.example/a", "--check-robots")["robots"]["disallow"], ["/"])
+            def gone(url):
+                raise H.urllib.error.HTTPError(url, 404, "nope", {}, None)
+            H.fetch_text = gone
+            self.assertIn("closes nothing", self.run_("source-add", "--name", "R5", "--url", "https://r5.example/a", "--check-robots")["robots"])
+            asked = []
+            H.fetch_text = lambda url: asked.append(url) or ""
+            r = self.run_("source-add", "--name", "FS", "--url", "https://www.familysearch.org/y", "--check-robots")
+            self.assertIn("not checked", r["robots"])
+            self.assertEqual(asked, [])
+            def boom(url):
+                raise OSError("offline")
+            H.fetch_text = boom
+            r = self.run_("source-add", "--name", "R2", "--url", "https://robots2.example/a", "--check-robots")
+            self.assertEqual(r["robots"], "robots.txt not readable")
+        finally:
+            H.fetch_text = old
+
+    def test_howto_and_owner_in_gate(self):
+        q, s = self.case(), self.yellow()
+        self.expert(s)
+        self.assertEqual(self.code("source-howto", s, "--text", " "), "NO_TEXT")
+        self.run_("source-howto", s, "--text", "Use /content/pageview/ID; page IDs rise by 2.")
+        self.assertEqual(self.code("question-owner", q), "NO_VALUE")
+        self.run_("question-owner", q, "--line", "Murin", "--session", "S1")
+        self.run_("question-owner", q, "--session", "S2")
+        g = self.gate(s, q)
+        self.assertEqual(g["howto"], ["Use /content/pageview/ID; page IDs rise by 2."])
+        self.assertEqual(g["owner"], {"line": "Murin", "session": "S2"})
+        self.assertEqual(self.run_("done", "--question", q)["owner"]["line"], "Murin")
+        self.assertEqual(self.run_("find", "pageview")["hits"][0]["type"], "howto")
+
+    def test_hypotheses(self):
+        q, s = self.case(), self.yellow()
+        h = self.run_("hypothesis-add", "--question", q, "--text", "Terentius and Wilhelmina are the parents")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "for", "--text", "daughter named Wilhelmine")
+        v = self.run_("hypothesis-evidence", h, "--side", "against", "--text", "list names father Franz", "--link", "https://archive.example/l")
+        self.assertEqual(len(v["evidence_for"]), 1)
+        self.assertEqual(v["evidence_against"][0]["link"], "https://archive.example/l")
+        self.assertEqual(self.code("hypothesis-set", h, "--status", "proven", "--reason", "sure"), "NO_PROOF")
+        self.run_("hypothesis-set", h, "--status", "likely", "--reason", "several hints")
+        lst = self.run_("hypotheses", "--question", q)
+        self.assertEqual(lst["hypotheses"][0]["status"], "likely")
+        self.assertEqual(self.run_("find", "Wilhelmine")["hits"][0]["type"], "evidence")
+        self.assertEqual(self.code("hypothesis-evidence", 99, "--side", "for", "--text", "x"), "NOT_FOUND")
+        # proven: only with a find of this question, read in the record, and the user's yes
+        other = self.run_("question-add", "--person", 1, "--text", "siblings?")["id"]
+        o = self.run_("log", "--question", other, "--source", s, "--result", "found", "--link", "https://archive.example/o", "--seen", "original", "--why", "forbidden: no pictures")["id"]
+        self.assertEqual(self.code("hypothesis-evidence", h, "--side", "for", "--text", "x", "--search", o), "OTHER_QUESTION")
+        i = self.run_("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/i", "--seen", "index", "--years", "1851")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "for", "--text", "index says so", "--search", i)
+        self.assertEqual(self.code("hypothesis-set", h, "--status", "proven", "--reason", "r"), "NO_PROOF")
+        f = self.run_("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/f", "--seen", "original", "--why", "forbidden: no pictures", "--years", "1852")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "for", "--text", "baptism names them", "--search", f)
+        self.assertEqual(self.code("hypothesis-set", h, "--status", "proven", "--reason", "r"), "ASK_USER")
+        done = self.run_("hypothesis-set", h, "--status", "proven", "--reason", "r", "--user-said-yes")
+        self.assertEqual(done["status"], "proven")
+        self.assertIn("against", done["message"])
+        hist = sqlite3.connect(os.path.join(self.dir, "research.db")).execute("SELECT count(*) FROM history WHERE tbl='hypothesis'").fetchone()[0]
+        self.assertEqual(hist, 2)
+
+    def test_living_hidden_in_hypotheses(self):
+        p = self.run_("person-add", "--name", "Lena Lebend", "--origin", "user", "--birth", "1990")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "where?")["id"]
+        h = self.run_("hypothesis-add", "--question", q, "--text", "Geheim lives in Berlin")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "for", "--text", "Geheimzeugnis Wohnort")
+        self.run_("hypothesis-set", h, "--status", "likely", "--reason", "Geheimgrund")
+        self.assertEqual(self.run_("find", "Geheimzeugnis")["total"], 0)
+        self.assertEqual(self.run_("find", "Geheim")["total"], 0)
+        self.assertEqual(self.run_("hypotheses")["total"], 0)
+        self.run_("export")
+        with open(os.path.join(self.dir, "export", "history.csv"), encoding="utf-8-sig") as f:
+            self.assertNotIn("Geheimgrund", f.read())
+
+    def test_new_limits(self):
+        self.assertEqual((H.NOTE_MAX, H.BOOK_PAGES), (1000, 500))
+
+    def test_find_names_source(self):
+        q, s = self.case(), self.yellow()
+        self.run_("log", "--question", q, "--source", s, "--result", "not_found", "--years", "1898", "--note", "Rolle 718 read")
+        hit = self.run_("find", "718")["hits"][0]
+        self.assertEqual((hit["type"], hit["source_name"]), ("search", "Y"))
+
+    def test_api_only_says_how(self):
+        q = self.case()
+        s = self.run_("source-add", "--name", "G", "--url", "https://api.example/x", "--light", "green", "--evidence", "https://api.example/terms", "--terms-read")["id"]
+        r = self.gate(s, q)
+        self.assertEqual(r["code"], "API_ONLY")
+        self.assertIn(f"source-light {s} green --methods browser", r["instead"])
+
+    def test_old_book_gets_new_tables(self):
+        q = self.case()
+        path = os.path.join(self.dir, "research.db")
+        db = sqlite3.connect(path)
+        for t in ("howto", "owner", "evidence", "hypothesis"):
+            db.execute(f"DROP TABLE {t}")
+        db.commit(), db.close()
+        os.chmod(path, 0o444)                       # a read-only old book can still be searched
+        try:
+            self.assertEqual(self.run_("done", "--question", q)["total"], 0)
+            self.assertEqual(self.run_("find", "parents")["total"], 1)
+            self.assertEqual(self.run_("hypotheses")["total"], 0)
+        finally:
+            os.chmod(path, 0o644)
+        self.run_("question-owner", q, "--line", "L")       # writable again: the tables come back
+        self.assertEqual(self.run_("hypotheses")["total"], 0)
 
 
 if __name__ == "__main__":
