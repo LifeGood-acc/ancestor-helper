@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" role="img" aria-label="Ancestor Helper: family research for any country, in your language">
+<rect width="1200" height="300" rx="20" fill="#23423a"/>
+<g stroke="#8fb8a0" stroke-width="4" fill="none" stroke-linecap="round">
+<path d="M960 220V165M960 165H860V125M960 165H1060V125M860 125H810V85M860 125H910V85M1060 125H1010V85M1060 125H1110V85"/></g>
+<g fill="#f4ead2"><circle cx="960" cy="222" r="24"/><circle cx="860" cy="128" r="17"/><circle cx="1060" cy="128" r="17"/></g>
+<g fill="#e2b45c"><circle cx="810" cy="78" r="13"/><circle cx="910" cy="78" r="13"/><circle cx="1010" cy="78" r="13"/></g>
+<circle cx="1110" cy="78" r="13" fill="#23423a" stroke="#e2b45c" stroke-width="4" stroke-dasharray="6 5"/>
+<g font-family="Georgia,'Times New Roman',serif" fill="#f4ead2"><text x="70" y="140" font-size="72" font-weight="bold">Ancestor Helper</text>
+<text x="72" y="196" font-size="30" fill="#cfe0d2">Family research for any country, in your language</text></g>
+</svg>
