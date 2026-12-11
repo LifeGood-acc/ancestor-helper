@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -538,17 +538,15 @@ def robots_rules(url):
         k, v = k.strip().lower(), v.strip()
         if k == "user-agent":
             if not open_group:
-                agents, rules, open_group = [], dict(disallow=[], allow=[], crawl_delay=None), True
+                agents, rules, open_group = [], dict(disallow=[], allow=[]), True
             agents.append(v.lower())
             for ag in agents:
                 groups.setdefault(ag, rules)
         elif k in ("disallow", "allow", "crawl-delay") and rules is not None:
-            open_group = False
-            if k == "crawl-delay":
-                rules["crawl_delay"] = v
-            elif v:
+            open_group = False          # Crawl-delay is for crawlers that fetch whole sites, not a pause for reading pages one by one
+            if k != "crawl-delay" and v:
                 rules[k].append(v)
-    g = next((g for ag, g in groups.items() if ag and ag != "*" and "ancestor-helper".startswith(ag)), None) or groups.get("*") or dict(disallow=[], allow=[], crawl_delay=None)
+    g = next((g for ag, g in groups.items() if ag and ag != "*" and "ancestor-helper".startswith(ag)), None) or groups.get("*") or dict(disallow=[], allow=[])
     out = {k: v[:ROBOTS_MAX] if isinstance(v, list) else v for k, v in g.items()}
     if any(len(v) > ROBOTS_MAX for v in g.values() if isinstance(v, list)):
         out["truncated"] = True
@@ -574,7 +572,8 @@ def cmd_source_add(book, a):
         if rules == {}:
             out["robots"] = "no robots.txt: it closes nothing"
         elif rules:
-            out["message"] = "Never open paths under disallow (search pages, zoom views and downloads are typical). Save a working way to read this site: source-howto."
+            out["message"] = ("Never open paths under disallow (search pages, zoom views and downloads are typical). A Crawl-delay there is for crawlers, not for reading pages"
+                              " one by one: do not wait for it. Pause only when the site answers 429. Save a working way to read this site: source-howto.")
     return out
 
 

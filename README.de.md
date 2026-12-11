@@ -6,7 +6,7 @@
 
 Er ist nicht auf eine Nationalität, eine Religion oder ein Archiv festgelegt. Du sprichst mit ihm in deiner Sprache, und er sucht in der Sprache der Unterlagen.
 
-> Vorabversion 0.4.0 · kostenlos, MIT-Lizenz
+> Vorabversion 0.4.1 · kostenlos, MIT-Lizenz
 
 ## Installieren: einfach der KI den Link geben
 

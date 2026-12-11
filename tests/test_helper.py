@@ -1195,11 +1195,12 @@ class Version040(Base):
         try:
             H.fetch_text = lambda url: "User-agent: Googlebot\nDisallow: /all\n\nUser-agent: *\nDisallow: /search\nDisallow: /content/zoom/ # zoom\nCrawl-delay: 1\n\nUser-agent: X\nDisallow: /x\n"
             r = self.run_("source-add", "--name", "R", "--url", "https://robots.example/a", "--check-robots")
-            self.assertEqual(r["robots"], {"disallow": ["/search", "/content/zoom/"], "allow": [], "crawl_delay": "1"})
+            self.assertEqual(r["robots"], {"disallow": ["/search", "/content/zoom/"], "allow": []})
+            self.assertIn("do not wait", r["message"])
             # byte order mark, several agents in one group, allow lines, and the helper's own group wins
             H.fetch_text = lambda url: "\ufeffUser-agent: Bot\nUser-agent: *\nDisallow: /\nAllow: /public/\n"
             self.assertEqual(self.run_("source-add", "--name", "R3", "--url", "https://r3.example/a", "--check-robots")["robots"],
-                             {"disallow": ["/"], "allow": ["/public/"], "crawl_delay": None})
+                             {"disallow": ["/"], "allow": ["/public/"]})
             H.fetch_text = lambda url: "User-agent: *\nDisallow: /q\n\nUser-agent: ancestor-helper\nDisallow: /\n"
             self.assertEqual(self.run_("source-add", "--name", "R4", "--url", "https://r4.example/a", "--check-robots")["robots"]["disallow"], ["/"])
             def gone(url):

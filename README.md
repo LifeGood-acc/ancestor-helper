@@ -6,7 +6,7 @@
 
 It is not made for one nationality, religion or archive. You talk to it in your own language, and it searches in the language of the records.
 
-> Preview version 0.4.0 · free, MIT license
+> Preview version 0.4.1 · free, MIT license
 
 ## Install: just give your AI the link
 
