@@ -13,7 +13,7 @@ Er ist nicht auf eine Nationalität, eine Religion oder ein Archiv festgelegt. D
 Du musst keine Ordner kopieren. Gib diesen Satz einem KI-Programm, das mit Dateien auf deinem Computer arbeiten kann, zum Beispiel Claude Code oder Codex:
 
 ```text
-Installiere diesen Skill: https://github.com/LifeGood-acc/ahnenhelfer
+Installiere diesen Skill: https://github.com/LifeGood-acc/ancestor-helper
 ```
 
 Danach einen neuen Chat öffnen und sagen:
@@ -22,7 +22,7 @@ Danach einen neuen Chat öffnen und sagen:
 Hilf mir, meine Vorfahren zu finden.
 ```
 
-- **Aktualisieren:** `Aktualisiere den Ahnenhelfer: https://github.com/LifeGood-acc/ahnenhelfer`
+- **Aktualisieren:** `Aktualisiere den Ahnenhelfer: https://github.com/LifeGood-acc/ancestor-helper`
 - **Nötig:** Python ab Version 3.9, sonst nichts. Das prüft deine KI.
 - **Nur ein normaler Chat?** Dann den Text der [Chat-Fassung](ancestor-helper/references/try-it.md) hineinkopieren. Sie ist auf Englisch, antwortet aber in deiner Sprache. Sie sucht im öffentlichen Internet und speichert nichts.
 

@@ -13,7 +13,7 @@ It is not made for one nationality, religion or archive. You talk to it in your 
 You do not have to copy any folders. Paste this into an AI program that can work with files on your computer, such as Claude Code or Codex:
 
 ```text
-Install this skill: https://github.com/LifeGood-acc/ahnenhelfer
+Install this skill: https://github.com/LifeGood-acc/ancestor-helper
 ```
 
 Then start a new chat and say:
@@ -22,7 +22,7 @@ Then start a new chat and say:
 Help me find my ancestors.
 ```
 
-- **Update:** `Update the ancestor helper: https://github.com/LifeGood-acc/ahnenhelfer`
+- **Update:** `Update the ancestor helper: https://github.com/LifeGood-acc/ancestor-helper`
 - **Needed:** Python 3.9 or newer, nothing else. Your AI checks this.
 - **Only an ordinary chat?** Copy the text from the [chat version](ancestor-helper/references/try-it.md). It searches the public web and stores nothing.
 

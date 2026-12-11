@@ -4,7 +4,7 @@ The user gave you this repository and asked you to install or update it. Answer 
 
 1. **No access to files on the user's computer?** Nothing can be installed. Follow the text below the line in [try-it.md](ancestor-helper/references/try-it.md) instead.
 2. **Check Python:** `python3 --version` (Windows: `py -3 --version`). It needs 3.9 or newer. Missing? Tell the user; do not install it unasked.
-3. **Get the repository** into a new temporary folder: `git clone --depth 1 https://github.com/LifeGood-acc/ahnenhelfer`. Access refused? The repository may be private: the user must be logged in to GitHub with an account that may see it. Never ask for a password or token.
+3. **Get the repository** into a new temporary folder: `git clone --depth 1 https://github.com/LifeGood-acc/ancestor-helper`. Access refused? The repository may be private: the user must be logged in to GitHub with an account that may see it. Never ask for a password or token.
 4. **Copy only the folder `ancestor-helper`** into the personal skill folder of your program. Claude Code: `~/.claude/skills/`. Other programs: look up where yours keeps personal skills.
    - Already there? Compare first. Own changes of the user: show them and ask. Otherwise replace it.
    - Is it a link to another folder? Update that folder, keep the link.
