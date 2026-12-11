@@ -72,6 +72,7 @@ class Gate(Base):
             self.assertEqual(self.code("source-confirm", s["id"], "--user-said-yes"), "NOT_YELLOW")
 
     def test_yellow_steps(self):
+        self.run_("setting", "delay_seconds", 10)
         q, s = self.case(), self.yellow()
         self.assertEqual(self.gate(s, q)["code"], "EXPERT_ONLY")
         self.run_("setting", "mode", "expert", "--user-said-yes")
@@ -96,6 +97,7 @@ class Gate(Base):
         self.assertEqual(self.gate(s, q)["code"], "RECHECK")
 
     def test_same_site_shares_limits(self):
+        self.run_("setting", "delay_seconds", 10)
         q, a, b = self.case(), self.yellow(), self.yellow("https://archive.example/other")
         self.expert(a); self.expert(b)
         self.assertTrue(self.gate(a, q)["ok"])
@@ -112,6 +114,19 @@ class Gate(Base):
         self.assertEqual(self.gate(s, q)["code"], "DAY_LIMIT")
         self.later(days=1)
         self.assertTrue(self.gate(s, q)["ok"])
+
+    def test_no_day_limit(self):
+        self.run_("setting", "delay_seconds", 10)
+        q, s = self.case(), self.yellow(); self.expert(s)
+        self.assertEqual(self.code("setting", "pages_per_day", "none"), "ASK_USER")
+        self.assertEqual(self.code("setting", "delay_seconds", "none"), "BAD_VALUE")
+        self.run_("setting", "pages_per_day", "none", "--user-said-yes")
+        for _ in range(8):
+            self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 10)["pages"], 10)
+            self.assertEqual(self.gate(s, q)["code"], "WAIT")
+            self.later(seconds=100)
+        self.run_("blocked", "--source", s, "--kind", "429")
+        self.assertEqual(self.gate(s, q)["code"], "PAUSED")
 
     def test_429(self):
         q, s = self.case(), self.yellow(); self.expert(s)
@@ -188,8 +203,24 @@ class Gate(Base):
         for birth, alive in (("1931", False), ("1930", False), ("1932", True)):
             self.assertEqual(H.may_be_living(dict(deceased=0, birth=birth, death=None)), alive)
 
-    def test_pause_floor(self):
-        self.assertEqual(self.code("setting", "delay_seconds", 1), "BAD_VALUE")
+    def test_no_pause_by_default(self):
+        q, s = self.case(), self.yellow(); self.expert(s)
+        for _ in range(5):
+            self.assertTrue(self.gate(s, q)["ok"])
+        self.run_("session")                        # search time with no pause: no division by zero
+        r = self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)
+        self.assertEqual(r["pages"], 20)
+        self.assertNotIn("seconds apart", r["message"])
+        self.assertTrue(self.gate(s, q)["ok"])
+        for kind in ("429", "captcha"):             # the site itself still stops the helper
+            self.run_("blocked", "--source", s, "--kind", kind)
+            self.assertEqual(self.gate(s, q)["code"], "PAUSED")
+
+    def test_pause_is_a_choice(self):
+        for v in ("-1", "x", "none"):
+            self.assertEqual(self.code("setting", "delay_seconds", "--", v), "BAD_VALUE")
+        for v in (0, 1, 10):
+            self.run_("setting", "delay_seconds", v)
 
 
 class Log(Base):
@@ -665,6 +696,7 @@ class Net(Base):
 
 class BookReading(Base):
     def test_pages_count_wait_and_limit(self):
+        self.run_("setting", "delay_seconds", 10)
         q, s = self.case(), self.yellow()
         self.expert(s)
         r = self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)
@@ -677,6 +709,7 @@ class BookReading(Base):
         self.assertEqual(self.gate(s, q)["code"], "DAY_LIMIT")
 
     def test_batch_ends_with_search_time(self):
+        self.run_("setting", "delay_seconds", 10)
         q, s = self.case(), self.yellow()
         self.expert(s)
         self.run_("setting", "minutes", 1)

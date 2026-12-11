@@ -1,6 +1,6 @@
 # Ahnenhelfer (Ancestor Helper)
 
-Ein Skill, der für jeden Nutzer nach Vorfahren sucht, in jeder Sprache und für jedes Land. Version 0.2.0, Vorabfassung, nicht veröffentlicht.
+Ein Skill, der für jeden Nutzer nach Vorfahren sucht, in jeder Sprache und für jedes Land. Version 0.2.1, Vorabfassung, nicht veröffentlicht.
 
 ## Ausprobieren ohne Installation
 

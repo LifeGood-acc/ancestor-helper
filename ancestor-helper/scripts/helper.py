@@ -7,13 +7,13 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 LIGHTS = ("green", "yellow", "red", "unknown")
 # Sites whose terms forbid automated access. Always red; only the user can allow one, for themselves (source-allow).
 RED_SITES = ("familysearch.org", "matricula-online.eu", "geni.com")
 RED_BRANDS = ("ancestry", "myheritage")          # every country domain
-SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "10", "error_pause_minutes": "5",
+SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "0", "error_pause_minutes": "5",
             "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "session_start": ""}
 LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 300, 1024 * 1024, 30
 BOOK_PAGES, NOTES_MAX = 50, 20 * 1024 * 1024
@@ -575,15 +575,15 @@ def cmd_setting(book, a):
     elif a.key == "second_backup":
         v = "" if v == "none" else os.path.abspath(os.path.expanduser(v))
         need(not v or os.path.isdir(v) and v != book.dir and not v.startswith(book.dir + os.sep), "BAD_VALUE", "The second place must be an existing folder outside the research folder.")
-    else:
-        need(v.isdigit() and int(v) > 0, "BAD_VALUE", f"{a.key}: a number above 0")
-        need(a.key != "delay_seconds" or int(v) >= 10, "BAD_VALUE", "At least 10 seconds between pages: faster access gets archives to block people.")
+    elif a.key != "pages_per_day" or v != "none":
+        zero = a.key == "delay_seconds"          # 0 = no pause between pages
+        need(v.isdigit() and (zero or int(v) > 0), "BAD_VALUE", f"{a.key}: a number " + ("from 0" if zero else "above 0") + (" or none" if a.key == "pages_per_day" else ""))
     if a.key == "mode" and v == "expert":
         only_user(a, "Expert mode also searches grey-zone archives.")
     if a.key == "forbidden_sites" and v == "ask":
         only_user(a, "This lets the user allow single sites that forbid automated access. Say the risk: the account can be closed.")
-    if a.key == "pages_per_day" and int(v) > 30:
-        only_user(a, "More than 30 pages a day can get the user blocked.")
+    if a.key == "pages_per_day" and (v == "none" or int(v) > 30):
+        only_user(a, "More than 30 pages a day, or no limit, can get the user blocked.")
     with book.write() as db:
         if a.key == "setup" and v == "done":
             need(db.execute("SELECT 1 FROM setting WHERE key='leads'").fetchone(), "LEADS",
@@ -656,16 +656,18 @@ def gate(db, sid, qid, method, pages=1, browser=None):
     if h and h["pause_until"] and dt.datetime.fromisoformat(h["pause_until"]) > t:
         raise Refused("PAUSED", h["pause_reason"] or "This site asked for a pause.", until=h["pause_until"], instead="Search elsewhere meanwhile.")
     n = db.execute("SELECT count(*) FROM visit WHERE host=? AND at>=?", (s["host"], today().isoformat())).fetchone()[0]
-    if n >= int(cfg["pages_per_day"]):
+    most = None if cfg["pages_per_day"] == "none" else int(cfg["pages_per_day"])
+    if most is not None and n >= most:
         raise Refused("DAY_LIMIT", f"{n} pages today, the limit set by the user is reached.", instead="Go on at another source. Nothing left there? Report, and go on here tomorrow. Do not ask the user for more pages.")
     if h and h["last_visit"]:
         wait = int(cfg["delay_seconds"]) - (t - dt.datetime.fromisoformat(h["last_visit"])).total_seconds()
         if wait > 0:
             raise Refused("WAIT", "Too soon after the last page.", seconds=int(wait) + 1, instead="Wait, or use another archive.")
-    pages = min(pages, int(cfg["pages_per_day"]) - n)
+    pages = pages if most is None else min(pages, most - n)
     if begun and t - begun < dt.timedelta(hours=6) and cfg["minutes"] != "until_answer":      # a batch ends with the search time
         left = (begun + dt.timedelta(minutes=int(cfg["minutes"])) - t).total_seconds()
-        pages = min(pages, int(left) // int(cfg["delay_seconds"]) + 1)
+        if int(cfg["delay_seconds"]):
+            pages = min(pages, int(left) // int(cfg["delay_seconds"]) + 1)
     last = t + dt.timedelta(seconds=(pages - 1) * int(cfg["delay_seconds"]))       # the next permission waits until these pages are read
     db.execute("INSERT INTO host(host,last_visit) VALUES(?,?) ON CONFLICT(host) DO UPDATE SET last_visit=excluded.last_visit", (s["host"], last.isoformat()))
     db.executemany("INSERT INTO visit(source,question,host,method,at) VALUES(?,?,?,?,?)", [(sid, qid, s["host"], method, t.isoformat())] * pages)
@@ -676,7 +678,8 @@ def cmd_gate(book, a):
     with book.write() as db:
         s, n = gate(db, a.source, a.question, a.method, a.pages, a.browser)
         pause = int(settings(db)["delay_seconds"])
-    what = "One page on this site." if n == 1 else f"{n} pages of one book on this site, one after the other, at least {pause} seconds apart. Stop at the first sign of trouble."
+    apart = f", at least {pause} seconds apart" if pause else ""
+    what = "One page on this site." if n == 1 else f"{n} pages of one book on this site, one after the other{apart}. Stop at the first sign of trouble."
     return dict(allowed=True, pages=n, url=s["url"], host=s["host"], message=what + " Do not open another site. Report every block with 'blocked'.")
 
 
