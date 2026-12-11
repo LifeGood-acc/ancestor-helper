@@ -100,4 +100,4 @@ The research book stays in a folder on your computer. What you write or send in 
 | [`ancestor-helper/scripts/helper.py`](ancestor-helper/scripts/helper.py) | Research book and rule check, Python standard library only |
 | [`tests/`](tests) | `python3 -I -B -W ignore tests/test_helper.py` |
 
-License: [MIT](LICENSES.md)
+License: [MIT](LICENSE)

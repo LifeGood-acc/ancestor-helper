@@ -100,4 +100,4 @@ Das Forschungsbuch bleibt in einem Ordner auf deinem Computer. Was du im Chat sc
 | [`ancestor-helper/scripts/helper.py`](ancestor-helper/scripts/helper.py) | Forschungsbuch und Regelprüfung, nur Python-Standardbibliothek |
 | [`tests/`](tests) | `python3 -I -B -W ignore tests/test_helper.py` |
 
-Lizenz: [MIT](LICENSES.md)
+Lizenz: [MIT](LICENSE)
