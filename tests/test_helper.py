@@ -1310,5 +1310,228 @@ class Version040(Base):
         self.assertEqual(self.run_("hypotheses")["total"], 0)
 
 
+class PublishCheck(Base):
+    """0.5.0: nothing unsure goes into an online tree (cases from a real session: [?] names, index-only parents, helper-agent readings)."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.yellow()
+        self.child = self.run_("person-add", "--name", "Rosina Widmann", "--origin", "book", "--birth", "1790", "--death", "1843")["id"]
+        self.q = self.run_("question-add", "--person", self.child, "--text", "parents?")["id"]
+
+    def parent(self, name):
+        p = self.run_("person-add", "--name", name, "--origin", "book", "--birth", "1750", "--death", "1810")["id"]
+        self.rel = self.run_("relate", "parent", p, self.child, "--origin", "book")["id"]
+        return p
+
+    def shows(self, f):
+        self.run_("relation-proof", self.rel, "--search", f, "--user-said-yes")
+
+    def found(self, *extra, link="https://archive.example/f"):
+        return self.run_("log", "--question", self.q, "--source", self.s, "--result", "found", "--link", link, *extra)
+
+    def state(self, pid):
+        r = self.run_("publish-check", "--person", pid)
+        return (r["ready"] and "ready") or r["unsure"][0]["why"]
+
+    def test_question_mark_name_is_never_ready(self):
+        m = self.parent("Margaretha Hauser [?]")
+        self.assertIn("unsure in name", self.state(m))
+        f = self.parent("Anna Catharina Schuh?")
+        self.assertIn("unsure in name", self.state(f))
+
+    def test_index_only_parent_is_unsure(self):
+        m = self.parent("Margaretha Reeser")
+        self.shows(self.found("--seen", "index", "--years", "1773")["id"])
+        self.assertIn("only an index, a transcript or a reading without picture", self.state(m))
+
+    def test_agent_reading(self):
+        m = self.parent("Maria Catharina Barkin")
+        img = os.path.join(self.t.name, "e.png")
+        with open(img, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+        i = self.found("--seen", "original", "--image", img, "--read-by", "agent", "--years", "1831")
+        self.assertIn("helper agent", i["message"])
+        self.shows(i["id"])
+        self.assertEqual(self.code("confirm", i["id"], "--user-said-yes"), "AGENT_READING")
+        self.assertIn("read by a helper agent only, not read again", self.state(m))
+        self.assertIn(i["id"], [f["id"] for f in self.run_("originals")["finds"]])
+        img2 = os.path.join(self.t.name, "e2.png")
+        with open(img2, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"1" * 20)
+        self.run_("original", i["id"], "--image", img2)           # read again by the helper itself
+        self.run_("confirm", i["id"], "--user-said-yes")
+        self.assertEqual(self.state(m), "ready")
+        self.assertEqual(self.state(self.child), "ready")
+
+    def test_unsure_note_cannot_be_confirmed(self):
+        m = self.parent("Maria Katharina")
+        r = self.found("--seen", "original", "--why", "forbidden: no pictures", "--note", "Vater Mütschelknaus [?], Totenbuch sagt Katzenbacher", "--years", "1776")
+        self.assertIn("unsure", r)
+        self.shows(r["id"])
+        self.assertEqual(self.code("confirm", r["id"], "--user-said-yes"), "UNSURE_READING")
+        self.assertIn("a reading is marked [?]", self.state(m))
+
+    def test_open_hypothesis_and_evidence_against(self):
+        m = self.parent("Margaretha Reeser")
+        img = os.path.join(self.t.name, "o.png")
+        with open(img, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"2" * 20)
+        f = self.found("--seen", "original", "--image", img, "--years", "1773")["id"]
+        self.run_("confirm", f, "--user-said-yes")
+        self.shows(f)
+        self.assertEqual(self.state(m), "ready")
+        h = self.run_("hypothesis-add", "--question", self.q, "--text", "Reeser line goes on to Johann Georg")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "against", "--text", "other baptism says Hauser")
+        why = self.state(m)
+        self.assertIn(f"hypothesis {h} is not proven", why)
+        self.assertIn(f"evidence against hypothesis {h}", why)
+
+    def png(self, name, fill):
+        path = os.path.join(self.t.name, name)
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + fill * 20)
+        return path
+
+    def test_parent_needs_its_own_proof(self):
+        # father of two children: a confirmed find about the other child's trade does not show him as father
+        x = self.parent("Johann Widmann")
+        other = self.run_("person-add", "--name", "Georg Widmann", "--origin", "book", "--birth", "1792", "--death", "1850")["id"]
+        self.run_("relate", "parent", x, other, "--origin", "index")
+        q2 = self.run_("question-add", "--person", other, "--text", "trade?")["id"]
+        f = self.run_("log", "--question", q2, "--source", self.s, "--result", "found", "--link", "https://archive.example/m", "--seen", "original", "--image", self.png("m.png", b"m"), "--years", "1820")["id"]
+        self.run_("confirm", f, "--user-said-yes")
+        self.assertIn("no find yet", self.state(x))
+        r = self.run_("publish-check", "--person", x)
+        self.assertEqual(len(r["relations_unsure"]), 2)
+        self.assertEqual(self.code("relation-proof", self.rel, "--search", f), "ASK_USER")
+        self.assertEqual(self.code("relation-proof", self.rel, "--search", f, "--user-said-yes"), "OTHER_PERSON")
+        # the child's own baptism, read and confirmed, shown as proof of this relation
+        b = self.found("--seen", "original", "--image", self.png("b.png", b"b"), "--years", "1790")["id"]
+        self.run_("confirm", b, "--user-said-yes")
+        self.shows(b)
+        r = self.run_("publish-check", "--person", x)
+        self.assertEqual(r["total_ready"], 1)
+        self.assertEqual([x["id"] for x in r["relations_ready"]], [self.rel])
+        self.run_("refute", "relation", self.rel, "--reason", "wrong family")
+        self.assertIn("no find yet", self.state(x))
+
+    def test_original_by_agent(self):
+        m = self.parent("Anna Kreß")
+        i = self.found("--seen", "index", "--years", "1834")["id"]
+        self.shows(i)
+        self.run_("original", i, "--image", self.png("a.png", b"a"), "--read-by", "agent")
+        self.assertEqual(self.code("confirm", i, "--user-said-yes"), "AGENT_READING")
+        self.assertIn("read by a helper agent only, not read again", self.state(m))
+        self.run_("overview")                    # a helper-agent find is shown, not a crash
+        self.run_("export")
+        with open(os.path.join(self.dir, "export", "reader.csv"), encoding="utf-8-sig") as f:
+            self.assertIn("agent", f.read())
+
+    def test_no_false_alarms(self):
+        for name, place, bad in (("Hans Or", "Frankfurt (Oder)", False), ("Anna ?", "Ulm", True), ("Maria", "Lochizen [?]", True), ("Eva", "vermutlich Ulm", True)):
+            p = self.run_("person-add", "--name", name, "--origin", "told by user", "--birth", "1700", "--death", "1760", "--birth-place", place)["id"]
+            self.assertEqual(self.state(p) != "ready", bad, (name, place))
+        self.assertTrue(H.unsure("Hauser oder Nauser", note=True))
+        self.assertFalse(H.unsure("Frankfurt (Oder)"))
+
+    def test_confirm_unsure_says_refute(self):
+        r = self.found("--seen", "original", "--why", "forbidden: no pictures", "--note", "Mutter Hauser [?]", "--years", "1843")
+        self.assertIn(f"refute search {r['id']}", self.run_("confirm", r["id"], "--user-said-yes", ok=False)["instead"])
+
+    def test_refuted_person_and_old_book(self):
+        m = self.parent("Falsch Person")
+        self.run_("refute", "person", m, "--reason", "wrong")
+        self.assertEqual(self.code("publish-check", "--person", m), "REFUTED")
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        for t in ("relproof", "reader", "evidence", "hypothesis", "howto", "owner"):
+            db.execute(f"DROP TABLE {t}")
+        db.commit(), db.close()
+        path = os.path.join(self.dir, "research.db")
+        os.chmod(path, 0o444)
+        try:
+            self.assertEqual(self.run_("publish-check")["total_ready"], 0)
+        finally:
+            os.chmod(path, 0o644)
+
+    def test_many_people_fast(self):
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        db.executemany("INSERT INTO person(name,origin,birth,death,deceased,created) VALUES(?,?,?,?,1,?)", [(f"P{i}", "book", "1700", "1760", "2026-01-01") for i in range(3000)])
+        db.executemany("INSERT INTO question(person,text,created) VALUES(?,?,?)", [(i + 2, "parents?", "2026-01-01") for i in range(3000)])
+        db.commit(), db.close()
+        t = dt.datetime.now()
+        r = self.run_("publish-check")
+        self.assertLess((dt.datetime.now() - t).total_seconds(), 10)
+        self.assertTrue(r["truncated"])
+
+    def test_clarify_asks_and_takes_answers(self):
+        m = self.parent("Margaretha Hauser [?]")
+        r = self.found("--seen", "original", "--image", self.png("h.png", b"h"), "--note", "Mutter Hauser [?] oder Nauser", "--years", "1843")
+        a = self.found("--seen", "original", "--image", self.png("k.png", b"k"), "--read-by", "agent", "--note", "Barkin", "--years", "1831", link="https://archive.example/k")
+        h = self.run_("hypothesis-add", "--question", self.q, "--text", "Munz line: Katzenbacher")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "against", "--text", "marriage 1776 says Muetschelknaus")
+        c = self.run_("clarify")
+        keys = {i["key"]: i for i in c["ask_now"]}
+        self.assertEqual(set(keys), {f"search:{r['id']}", f"search:{a['id']}", f"person:{m}", f"hypothesis:{h}"})
+        self.assertEqual(keys[f"search:{r['id']}"]["kind"], "reading")
+        self.assertTrue(keys[f"search:{r['id']}"]["image"].startswith("evidence/"))
+        self.assertEqual(keys[f"search:{a['id']}"]["kind"], "agent")
+        # the user reads it: no longer unsure, can be confirmed
+        self.assertEqual(self.code("clarify-answer", f"search:{r['id']}", "--reading", "Mutter Reeser"), "ASK_USER")
+        self.run_("clarify-answer", f"search:{r['id']}", "--reading", "Mutter Margaretha Reeser", "--user-said-yes")
+        self.run_("confirm", r["id"], "--user-said-yes")
+        self.run_("clarify-answer", f"person:{m}", "--field", "name", "--value", "Margaretha Reeser", "--user-said-yes")
+        # leave the agent reading open: not asked again, still not ready
+        self.assertEqual(self.code("clarify-answer", f"search:{a['id']}", "--leave"), "ASK_USER")
+        self.run_("clarify-answer", f"search:{a['id']}", "--leave", "--user-said-yes")
+        self.assertEqual(self.code("clarify-answer", f"hypothesis:{h}", "--user-said-yes"), "USE_HYPOTHESIS_SET")
+        left = {i["key"] for i in self.run_("clarify")["ask_now"]}
+        self.assertEqual(left, {f"hypothesis:{h}"})
+        self.assertEqual(self.code("confirm", a["id"], "--user-said-yes"), "AGENT_READING")
+        self.assertEqual(self.code("clarify-answer", "foo:1", "--leave"), "BAD_VALUE")
+        self.run_("refute", "search", a["id"], "--reason", "wrong")
+        self.assertEqual(self.code("clarify-answer", f"search:{a['id']}", "--reading", "x", "--user-said-yes"), "NOT_FOUND_ENTRY")
+
+    def test_clarify_hides_living(self):
+        alive = self.run_("person-add", "--name", "Lena [?]", "--origin", "user", "--birth", "1990")["id"]
+        q = self.run_("question-add", "--person", alive, "--text", "where?")["id"]
+        self.run_("log", "--question", q, "--source", self.s, "--result", "found", "--link", "https://archive.example/z", "--seen", "index", "--note", "Wohnort [?]", "--years", "2000")
+        self.assertEqual(self.run_("clarify")["total"], 0)
+
+    def test_origin_must_really_be_the_user(self):
+        x = self.parent("Hans Widmann")
+        self.run_("refute", "relation", self.rel, "--reason", "redo")
+        self.run_("relate", "parent", x, self.child, "--origin", "not told by user", ok=False)
+        other = self.run_("person-add", "--name", "Jakob Widmann", "--origin", "not told by user", "--birth", "1750", "--death", "1810")["id"]
+        rel = self.run_("relate", "parent", other, self.child, "--origin", "not told by user")["id"]
+        f = self.found("--seen", "original", "--image", self.png("n.png", b"n"), "--read-by", "agent", "--note", "Vater Hans oder Jakob", "--years", "1790")["id"]
+        r = self.run_("publish-check", "--person", other)
+        self.assertEqual(r["total_ready"], 0)
+        self.assertEqual([x["id"] for x in r["relations_unsure"]], [rel])
+        told = self.run_("person-add", "--name", "Erzaehlt Vater", "--origin", "book", "--birth", "1750", "--death", "1810")["id"]
+        trel = self.run_("relate", "parent", told, self.child, "--origin", "told by user")["id"]
+        r = self.run_("publish-check", "--person", told)
+        self.assertEqual([x["id"] for x in r["relations_ready"]], [trel])
+        self.assertEqual(r["total_ready"], 0)           # the relation is told, the person still needs a find
+
+    def test_parked_stays_unsure(self):
+        m = self.parent("Margaretha Hauser [?]")
+        self.run_("clarify-answer", f"person:{m}", "--leave", "--user-said-yes")
+        self.assertNotIn(f"person:{m}", {i["key"] for i in self.run_("clarify")["ask_now"]})
+        self.assertIn("unsure in name", self.state(m))
+        self.run_("clarify-answer", f"person:{m}", "--field", "name", "--value", "Margaretha Reeser", "--user-said-yes")
+        self.run_("person-set", m, "--field", "name", "--value", "Margaretha Reeser [?]", "--reason", "again unsure")
+        self.assertIn(f"person:{m}", {i["key"] for i in self.run_("clarify")["ask_now"]})
+
+    def test_living_and_told_by_user(self):
+        alive = self.run_("person-add", "--name", "Lena Lebend", "--origin", "user", "--birth", "1990")["id"]
+        r = self.run_("publish-check", "--person", alive)
+        self.assertEqual(r["unsure"][0]["name"], "living")
+        told = self.run_("person-add", "--name", "Otto Murin", "--origin", "told by user", "--birth", "1932", "--deceased", "--user-said-yes")["id"]
+        self.assertEqual(self.state(told), "ready")
+        overall = self.run_("publish-check")
+        self.assertEqual(overall["total_ready"] + overall["total_unsure"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -67,9 +67,21 @@ EXTRA = ("""CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTE
          """CREATE TABLE IF NOT EXISTS owner(question INTEGER PRIMARY KEY REFERENCES question(id), line TEXT, session TEXT, at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS hypothesis(id INTEGER PRIMARY KEY, question INTEGER NOT NULL REFERENCES question(id), text TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','likely','refuted','proven')), created TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS parked(key TEXT PRIMARY KEY, reason TEXT NOT NULL, at TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS relproof(relation INTEGER PRIMARY KEY REFERENCES relation(id), search INTEGER NOT NULL REFERENCES search(id), at TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS reader(search INTEGER PRIMARY KEY REFERENCES search(id), by TEXT NOT NULL, at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY, hypothesis INTEGER NOT NULL REFERENCES hypothesis(id),
   side TEXT NOT NULL CHECK(side IN('for','against')), text TEXT NOT NULL, search INTEGER REFERENCES search(id), link TEXT, at TEXT NOT NULL)""")
 HYPO_STATES = ("open", "likely", "refuted", "proven")
+READERS = ("self", "agent", "user")     # who read the record: the helper itself, a helper agent (subagent, worker), the user
+# Marks of an unsure reading or guess. Such text never goes into an online tree.
+UNSURE = re.compile(r"\[\?\]|\?|\b(unsicher|vermutlich|wahrscheinlich|unklar|fraglich|probably|possibly|perhaps|unclear|uncertain|unsure)\b", re.I)
+EITHER = re.compile(r"\b(oder|or)\b")        # lower case only: "Frankfurt (Oder)" or the name Or are no doubt
+
+
+def unsure(text, note=False):
+    """Names, dates, places: question marks and words of doubt. Notes: also 'A oder B'."""
+    return bool(text and (UNSURE.search(str(text)) or note and EITHER.search(str(text))))
 
 
 class Refused(Exception):
@@ -869,6 +881,178 @@ def cmd_hypothesis_set(book, a):
         return out
 
 
+TREE_FIELDS = ("name", "birth", "birth_place", "death", "death_place")
+LIST_MAX = 300
+
+
+TOLD = ("user", "told by user", "told by the user")
+
+
+def told_by_user(origin):
+    """The user said so: exactly the words SKILL.md uses, never 'not told by user' and the like."""
+    return (origin or "").strip().lower() in TOLD
+
+
+def good_find(f):
+    """A find that may go into an online tree: record read by the helper or told by the user, confirmed by the user, reading not marked unsure."""
+    return f["level"] in ("original", "family") and f["confirmed"] and "[?]" not in (f["note"] or "")
+
+
+def cmd_relation_proof(book, a):
+    """Which logged find shows this relation (the child's baptism naming the parents, the marriage record...)."""
+    need(a.user_said_yes, "ASK_USER", "Show the user the record and say which relation it shows; only after the user agrees.")
+    with book.write() as db:
+        r = row(db, "relation", a.id)
+        need(not r["refuted"], "REFUTED", "This relation was marked as wrong.")
+        s = row(db, "search", a.search)
+        q = row(db, "question", s["question"])
+        need(s["result"] == "found" and not s["refuted"], "NOT_FOUND_ENTRY", "Only a find that still counts.")
+        need(q["person"] in ((r["b"],) if r["kind"] == "parent" else (r["a"], r["b"])), "OTHER_PERSON",
+             "The find must belong to a question about the child (parent relation) or one of the partners.")
+        db.execute("INSERT OR REPLACE INTO relproof(relation,search,at) VALUES(?,?,?)", (a.id, a.search, now().isoformat()))
+    return dict(relation=a.id, search=a.search)
+
+
+def cmd_publish_check(book, a):
+    """Before anything goes into an online tree (MyHeritage, Ancestry, FamilySearch tree, WikiTree, Geni) or an upload: what is ready, what is unsure, and why."""
+    with book.read() as db:
+        if a.person:
+            p0 = row(db, "person", a.person)
+            need(not p0["refuted"], "REFUTED", "This person was marked as wrong.")
+        people = [p for p in db.execute("SELECT * FROM person WHERE refuted IS NULL ORDER BY id") if not a.person or p["id"] == a.person]
+        by_q, by_id = {}, {}
+        for f in finds(db):
+            by_q.setdefault(f["question"], []).append(f)
+            by_id[f["id"]] = f
+        good_ids = {f["id"] for fs in by_q.values() for f in fs if good_find(f)}
+        qs = {}
+        for q in db.execute("SELECT id,person FROM question"):
+            qs.setdefault(q["person"], []).append(q["id"])
+        hyp = {}
+        for h in (db.execute("SELECT * FROM hypothesis") if has_table(db, "hypothesis") else []):
+            hyp.setdefault(h["question"], []).append(h)
+        against = {e["hypothesis"] for e in db.execute("SELECT hypothesis FROM evidence WHERE side='against'")} if has_table(db, "evidence") else set()
+        proof = {r["relation"]: r["search"] for r in db.execute("SELECT * FROM relproof")} if has_table(db, "relproof") else {}
+        rels = db.execute("SELECT * FROM relation WHERE refuted IS NULL").fetchall()
+        hidden = {p["id"] for p in db.execute("SELECT * FROM person") if off_limits(p) or may_be_living(p)}
+        rel_ok, rel_bad = [], []
+        for r in rels:
+            if a.person and a.person not in (r["a"], r["b"]):
+                continue
+            told = told_by_user(r["origin"])
+            why = [] if told or proof.get(r["id"]) in good_ids else [
+                "no find shows this relation (relation-proof)" if r["id"] not in proof else "the find for this relation is not ready (confirm it, read the record)"]
+            if r["a"] in hidden or r["b"] in hidden:
+                why.append("a person in it may be alive")
+            (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"why": why} if why else {})))
+        ready, unsure_list = [], []
+        for p in people:
+            why = []
+            if p["id"] in hidden:
+                why.append("may be alive: never into an online tree without the user")
+            marked = [f for f in TREE_FIELDS if unsure(p[f])]
+            if marked:
+                why.append("unsure in " + ", ".join(marked))
+            mine = [r for r in rels if p["id"] in (r["a"], r["b"])]
+            support = [f for q in qs.get(p["id"], []) for f in by_q.get(q, [])] + [by_id[proof[r["id"]]] for r in mine if proof.get(r["id"]) in by_id]
+            about = set(qs.get(p["id"], [])) | {q for r in mine if r["kind"] == "parent" and r["a"] == p["id"] for q in qs.get(r["b"], [])}   # the child's questions are about this parent
+            if not told_by_user(p["origin"]) and not any(good_find(f) for f in support):
+                levels = {f["level"] for f in support}
+                why.append("no find yet" if not support else
+                           "read by a helper agent only, not read again" if "agent" in levels and not levels & {"original", "family"} else
+                           "only an index, a transcript or a reading without picture" if levels <= {"index", "read", "agent"} else
+                           "finds not confirmed by the user")
+            if any("[?]" in (f["note"] or "") for f in support if not good_find(f)):
+                why.append("a reading is marked [?]")
+            for q in about:
+                for h in hyp.get(q, []):
+                    if h["status"] in ("open", "likely"):
+                        why.append(f"hypothesis {h['id']} is not proven")
+                    if h["id"] in against and h["status"] != "refuted":
+                        why.append(f"evidence against hypothesis {h['id']}")
+            hints = [f["id"] for f in support if good_find(f) and unsure(f["note"], note=True)]
+            entry = dict(id=p["id"], name="living" if off_limits(p) else p["name"], **({"check_notes": hints} if hints else {}))
+            (unsure_list if why else ready).append(dict(entry, why=sorted(set(why))) if why else entry)
+    out = dict(ready=ready[:LIST_MAX], unsure=unsure_list[:LIST_MAX], total_ready=len(ready), total_unsure=len(unsure_list),
+               relations_ready=rel_ok[:LIST_MAX], relations_unsure=rel_bad[:LIST_MAX],
+               message="Only 'ready' people and 'relations_ready' may go into an online tree, and only after the user has seen the unsure lists and said yes. "
+                       "Unsure readings, [?], hypotheses and helper-agent readings stay in this book until they are cleared. check_notes: notes that sound unsure, read them first.")
+    if max(len(ready), len(unsure_list), len(rel_ok), len(rel_bad)) > LIST_MAX:
+        out["truncated"] = True
+    return out
+
+
+ASK_MAX = 5
+
+
+def clarify_items(db):
+    """Everything the helper is unsure about and the user could clear: unsure readings, helper-agent readings, unsure names or dates, disputed hypotheses."""
+    parked = {r["key"] for r in db.execute("SELECT key FROM parked")} if has_table(db, "parked") else set()
+    hidden = hidden_questions(db)
+    items = []
+    for f in finds(db):
+        if f["question"] in hidden or f["confirmed"]:
+            continue
+        s = row(db, "search", f["id"])
+        base = dict(link=f["link"], image=s["image"], question=f["text"], person=f["person"], note=f["note"])
+        if "[?]" in (f["note"] or "") or unsure(f["note"], note=True):
+            items.append(dict(base, key=f"search:{f['id']}", kind="reading",
+                              ask="I am not sure how to read this entry. Can you read it (link or picture), or shall we leave it open?"))
+        elif f["level"] == "agent":
+            items.append(dict(base, key=f"search:{f['id']}", kind="agent",
+                              ask="A helper agent read this entry; I have not checked it myself yet. Shall I read it again now, or can you read it?"))
+    for p in db.execute("SELECT * FROM person WHERE refuted IS NULL"):
+        if off_limits(p):
+            continue
+        marked = [x for x in TREE_FIELDS if unsure(p[x])]
+        if marked:
+            items.append(dict(key=f"person:{p['id']}", kind="person", person=p["name"], fields={x: p[x] for x in marked},
+                              ask="This name or date is not sure. Do you know it, or can you read it in the record? Otherwise we leave it open."))
+    if has_table(db, "hypothesis"):
+        against = {e["hypothesis"] for e in db.execute("SELECT hypothesis FROM evidence WHERE side='against'")}
+        for h in db.execute("SELECT * FROM hypothesis WHERE status IN ('open','likely')"):
+            if h["question"] not in hidden and h["id"] in against:
+                items.append(dict(key=f"hypothesis:{h['id']}", kind="hypothesis", text=h["text"],
+                                  ask="There is evidence for and against this. Do you know more, or shall we keep it open as a guess?"))
+    return [{k: v for k, v in i.items() if v is not None} for i in items if i["key"] not in parked]
+
+
+def cmd_clarify(book, a):
+    """What the helper is unsure about: show the user a few at a time and ask."""
+    with book.read() as db:
+        items = clarify_items(db)
+    return dict(total=len(items), ask_now=items[:ASK_MAX], later=len(items[ASK_MAX:]),
+                message="Show the user ask_now in plain words, each with its link or picture: 'I am unsure here. Can you read it, or shall we leave it?' "
+                        "Then clarify-answer KEY --reading ... (or --field/--value for a person) or --leave. Do this unasked at the end of every round and before anything goes into an online tree.")
+
+
+def cmd_clarify_answer(book, a):
+    """The user's answer to one unsure point."""
+    kind, _, rid = a.key.partition(":")
+    need(kind in ("search", "person", "hypothesis") and rid.isdigit(), "BAD_VALUE", "KEY is search:ID, person:ID or hypothesis:ID, as clarify shows it.")
+    rid = int(rid)
+    with book.write() as db:
+        row(db, kind, rid)
+        need(a.user_said_yes, "ASK_USER", "Only with the user's own answer, also for leaving it open.")
+        if a.leave:
+            db.execute("INSERT OR REPLACE INTO parked(key,reason,at) VALUES(?,?,?)", (a.key, short(a.reason or "user: leave it open", "reason"), now().isoformat()))
+            return dict(key=a.key, left_open=True, message="Stays in this book as open, is not asked again, and never goes into an online tree.")
+        if kind == "search":
+            s = row(db, "search", rid)
+            need(s["result"] == "found" and not s["refuted"], "NOT_FOUND_ENTRY", "Only a find that still counts.")
+            reading = need((a.reading or "").strip(), "NO_TEXT", "Give the reading as the user read it (--reading).")
+            db.execute("DELETE FROM parked WHERE key=?", (a.key,))
+            change(db, "search", rid, "note", short(reading), "user read it: " + (a.reason or "clarified"))
+            db.execute("INSERT OR REPLACE INTO reader(search,by,at) VALUES(?,'user',?)", (rid, now().isoformat()))
+            return dict(key=a.key, note=reading, message="Saved as read by the user. Now 'confirm' it if the user agrees that it is a find.")
+        if kind == "person":
+            need(a.field in TREE_FIELDS and a.value, "BAD_VALUE", f"--field one of {', '.join(TREE_FIELDS)} and --value.")
+            change(db, "person", rid, a.field, a.value, "user: " + (a.reason or "clarified"))
+            db.execute("DELETE FROM parked WHERE key=?", (a.key,))
+            return dict(key=a.key, field=a.field, value=a.value)
+        raise Refused("USE_HYPOTHESIS_SET", "A hypothesis is decided with hypothesis-set.", instead=f"hypothesis-set {rid} --status ... --reason ...")
+
+
 def hidden_questions(db):
     return {q["id"] for q in db.execute("SELECT id,person FROM question") if off_limits(row(db, "person", q["person"]))}
 
@@ -975,6 +1159,7 @@ def finds(db):
     """Every find that still counts, and how well it is proven:
     original = read in the record, picture kept; read = read, no picture; index = only an index, a transcript or a tree; family = told or shown at home."""
     proof = {r["id"]: r for r in db.execute("SELECT * FROM proof")} if has_proof(db) else {}
+    agent = {r["search"] for r in db.execute("SELECT search FROM reader WHERE by='agent'")} if has_table(db, "reader") else set()
     out = []
     for s in db.execute("SELECT s.*, o.host, o.name, q.text, p.name AS person FROM search s JOIN source o ON o.id=s.source JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person"
                         " WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id").fetchall():
@@ -985,8 +1170,10 @@ def finds(db):
             level = "original" if s["image"] else "index"
         else:
             level = "index" if p["seen"] == "index" else "original" if s["image"] else "read"
+        if s["id"] in agent and level in ("original", "read"):
+            level = "agent"                     # read by a helper agent: a lead until the helper or the user has read it again
         out.append(dict(id=s["id"], question=s["question"], person=s["person"], text=s["text"], source=s["name"], link=s["link"], level=level,
-                        why=p and p["why"], todo=level == "index" and not (p and p["why"])))
+                        why=p and p["why"], todo=level == "agent" or level == "index" and not (p and p["why"]), confirmed=s["confirmed"], note=s["note"]))
     return out
 
 
@@ -1039,6 +1226,11 @@ def cmd_original(book, a):
         if a.link:
             change(db, "search", a.id, "link", a.link, "original read")
         put_proof(db, a.id, seen, why, "original read" if seen == "original" else "original not readable")
+        if seen == "original":
+            if a.read_by == "self":
+                db.execute("DELETE FROM reader WHERE search=?", (a.id,))
+            else:
+                db.execute("INSERT OR REPLACE INTO reader(search,by,at) VALUES(?,?,?)", (a.id, a.read_by, now().isoformat()))
         level = next(f["level"] for f in finds(db) if f["id"] == a.id)
     return dict(id=a.id, level=level)
 
@@ -1046,10 +1238,11 @@ def cmd_original(book, a):
 def cmd_originals(book, a):
     """Which finds rest on an index only?"""
     with book.read() as db:
-        rows = [f for f in finds(db) if f["level"] in ("index", "read")]
+        rows = [f for f in finds(db) if f["level"] in ("index", "read", "agent")]
     todo = [f for f in rows if f["todo"]]
-    return dict(to_read=len(todo), finds=[{k: v for k, v in f.items() if v is not None} for f in (todo + [f for f in rows if not f["todo"]])[:60]],
-                message="to_read: open the record itself, then 'original ID'. The others have a reason why not.")
+    keep = ("id", "question", "person", "text", "source", "link", "level", "why", "todo")
+    return dict(to_read=len(todo), finds=[{k: f[k] for k in keep if f[k] is not None} for f in (todo + [f for f in rows if not f["todo"]])[:60]],
+                message="to_read: open the record itself (also those a helper agent read), then 'original ID'. The others have a reason why not.")
 
 
 def cmd_log(book, a):
@@ -1089,10 +1282,16 @@ def cmd_log(book, a):
             out["book"] = put_book(db, a.place, a.faith, a.record, a.years, state, a.missing, link, cur.lastrowid)
         if a.result == "found" and not family:
             put_proof(db, out["id"], a.seen, why, "logged")
+        if a.read_by != "self":
+            db.execute("INSERT INTO reader(search,by,at) VALUES(?,?,?)", (out["id"], a.read_by, now().isoformat()))
     if a.result == "found":
         out["message"] = "Saved as a lead. It counts only after the user has looked at it and confirmed."
         if not family and a.seen == "index" and not why:
             out["message"] = ORIGINAL_NOW.format(out["id"])
+        elif not family and a.read_by == "agent":
+            out["message"] = f"A helper agent read this: a lead until you read the record yourself ('original {out['id']} --image FILE')."
+    if a.result == "found" and unsure(a.note, note=True):
+        out["unsure"] = "The note sounds unsure. Unsure readings stay in this book and never go into an online tree. Clear them with the user."
     return out
 
 
@@ -1177,6 +1376,10 @@ def cmd_confirm(book, a):
         need(row(db, "search", a.id)["result"] == "found", "NOT_FOUND_ENTRY", "Only finds can be confirmed.")
         level = next((f["level"] for f in finds(db) if f["id"] == a.id), None)
         need(level, "REFUTED", "This find was marked as wrong.")
+        if level == "agent":
+            raise Refused("AGENT_READING", "A helper agent read this. Its reading is a lead.", instead=f"Open the record yourself, read it, then 'original {a.id} --image FILE'. Show the user the entry.")
+        if "[?]" in (row(db, "search", a.id)["note"] or ""):
+            raise Refused("UNSURE_READING", "The note marks a reading as unsure ([?]).", instead=f"Clear the reading first: read it again, or let the user read it. Log the clear reading with --again, then 'refute search {a.id}' for this one.")
         if level in ("index", "read"):
             raise Refused("ORIGINAL_FIRST", "No picture of the record itself: this stays a lead, it cannot be proven.", instead="Read the record and keep a picture (see 'original'). Impossible? Then it stays uncertain, say so.")
         change(db, "search", a.id, "confirmed", now().isoformat(), "user confirmed")
@@ -1340,12 +1543,12 @@ def cmd_overview(book, a):
         books = book_rows(db)
         level = {f["id"]: f["level"] for f in finds(db)}
     last = [f for f in last if not may_be_living(f)]
-    how = {"original": "&#128247;", "read": "&#128214;", "index": "&#128209;", "family": "&#127968;"}      # camera, book, index cards, house
+    how = {"original": "&#128247;", "read": "&#128214;", "index": "&#128209;", "family": "&#127968;", "agent": "&#129302;"}      # camera, book, index cards, house
     sign = {"read": "&#10003;", "partly": "&#9680;", "open": "&#9675;", "blocked": "&#9888;", "offline": "&#10005;"}
     bo = "".join(f"<tr><td>{sign[b['state']]}<td>{e(b['place'])}<td>{e(b['faith'])}<td>{e(b['record'])}<td>" + (f"<a href=\"{e(b['link'])}\">{e(b['years'] or '?')}</a>" if b["link"] else e(b["years"])) + f"<td><small>{e(b['missing'])}</small></tr>" for b in books)
     bo = f"<h2>&#128214; {sum(b['state'] == 'read' for b in books)} {sign['read']} &nbsp; {sum(b['state'] == 'partly' for b in books)} {sign['partly']} &nbsp; {sum(b['state'] == 'open' for b in books)} {sign['open']} &nbsp; {sum(b['state'] in ('blocked', 'offline') for b in books)} {sign['offline']}</h2><table>{bo}</table>" if books else ""
     li = "".join(f"<li>{e(q['text'])} <small>({e(q['person'])}, {q['searches']}&times;)</small></li>" for q in s["questions"] if not q["maybe_living"]) or "<li>&ndash;</li>"
-    fi = "".join(f"<li>{'&#10003;' if f['confirmed'] else '?'} {how[level[f['id']]]} {e(f['text'])}: {e(f['note'])} " + (f"<a href=\"{e(f['link'])}\">{e(f['name'])}</a>" if f["link"] else e(f["name"])) + "</li>" for f in last) or "<li>&ndash;</li>"
+    fi = "".join(f"<li>{'&#10003;' if f['confirmed'] else '?'} {how.get(level[f['id']], '?')} {e(f['text'])}: {e(f['note'])} " + (f"<a href=\"{e(f['link'])}\">{e(f['name'])}</a>" if f["link"] else e(f["name"])) + "</li>" for f in last) or "<li>&ndash;</li>"
     page = f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ancestor Helper</title>
 <style>body{{font:17px system-ui;max-width:44rem;margin:2rem auto;padding:0 1rem;color-scheme:light dark}}table{{border-collapse:collapse}}td{{padding:.2rem .8rem .2rem 0;vertical-align:top}}</style>
 <h1>{e(a.title)}</h1><p>{s['persons']} &#128100; &nbsp; {s['confirmed']} &#10003; &nbsp; {s['leads']} ? &nbsp; {s['open_questions']} &#128269;</p>
@@ -1365,7 +1568,7 @@ def cmd_export(book, a):
         hidden_q = {r["id"] for r in db.execute("SELECT id,person FROM question") if r["person"] in living}
         hidden_s = {r["id"] for r in db.execute("SELECT id,question FROM search") if r["question"] in hidden_q}
         hidden_h = {r["id"] for r in db.execute("SELECT id,question FROM hypothesis") if r["question"] in hidden_q} if has_table(db, "hypothesis") else set()
-        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()):
+        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()) + tuple(x for x in ("reader", "relproof") if has_table(db, x)):
             rows = db.execute(f"SELECT * FROM {t}")
             path = book.sub("export", t + ".csv")
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -1378,7 +1581,7 @@ def cmd_export(book, a):
                         r = {k: v if k in ("id", "created") else "living" if k == "name" else None for k, v in r.items()}
                     if t == "question" and r["id"] in hidden_q or t == "search" and r["question"] in hidden_q:
                         continue
-                    if t == "book" and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
+                    if t in ("book", "reader", "relproof") and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
                         continue
                     if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q or r["tbl"] in ("search", "proof") and r["row"] in hidden_s
                                             or r["tbl"] == "hypothesis" and r["row"] in hidden_h):
@@ -1687,8 +1890,13 @@ def parser():
     cmd("unblock", cmd_unblock, R("--source", **num), R("--reason"), yes)
     cmd("captcha-solved", cmd_captcha_solved, R("--source", **num), A("--browser", choices=BROWSERS), yes)
     cmd("log", cmd_log, R("--question", **num), R("--source", **num), R("--result", choices=RESULTS), A("--years"), A("--pages"), A("--spellings"), A("--note"), A("--link"), A("--image"), A("--again"),
-        A("--place"), A("--faith"), A("--record"), A("--missing"), A("--complete", action="store_true"), A("--seen", choices=SEEN), A("--why"))
-    cmd("original", cmd_original, A("id", **num), A("--image"), A("--why"), A("--link"), A("--seen", choices=SEEN))
+        A("--place"), A("--faith"), A("--record"), A("--missing"), A("--complete", action="store_true"), A("--seen", choices=SEEN), A("--why"),
+        A("--read-by", choices=READERS, default="self", help="who read the record: self, agent (a helper agent), user"))
+    cmd("original", cmd_original, A("id", **num), A("--image"), A("--why"), A("--link"), A("--seen", choices=SEEN), A("--read-by", choices=READERS, default="self"))
+    cmd("publish-check", cmd_publish_check, A("--person", **num))
+    cmd("clarify", cmd_clarify)
+    cmd("clarify-answer", cmd_clarify_answer, A("key"), A("--reading"), A("--field", choices=TREE_FIELDS), A("--value"), A("--leave", action="store_true"), A("--reason"), yes)
+    cmd("relation-proof", cmd_relation_proof, A("id", **num), R("--search", **num), yes, help="relation ID: the find that shows it")
     cmd("originals", cmd_originals)
     cmd("book-add", cmd_book_add, R("--place"), A("--faith"), A("--record"), A("--years"), A("--state", choices=BOOK_STATES, default="open"), A("--missing"), A("--link"), A("--search", **num))
     cmd("book-set", cmd_book_set, A("id", **num), R("--field", choices=("place", "faith", "record", "years", "missing")), R("--value"), R("--reason"))
