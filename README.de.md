@@ -36,7 +36,7 @@ Hilf mir, meine Vorfahren zu finden.
 | 🌍 **Weiß, dass Namen sich ändern** | Probiert andere Schreibweisen, Sprachen und Schriften, alte und neue Ortsnamen |
 | 👨‍👩‍👧‍👦 **Sucht die ganze Familie ab** | Geschwister, Kinder und Paten führen oft zu den fehlenden Eltern |
 | 📖 **Führt ein Forschungsbuch** | Merkt sich alles Gesuchte, auch ohne Treffer, damit nichts doppelt gesucht wird |
-| 📷 **Will Belege** | Ein Index ist nur ein Hinweis. Belegt heißt: Original gelesen und Bild gespeichert |
+| 📷 **Sagt, wie sicher ein Fund ist** | Bester Beleg: Original gelesen und Bild gespeichert. Ein konkreter Registereintrag mit Person und Datum gilt auch ohne Scan als dokumentiert, aber als zweite Hand, nicht als selbst gelesenes Original. Eine bloße Bandsignatur bleibt eine Spur |
 | 🌳 **Liest deinen Stammbaum** | Übernimmt GEDCOM-Dateien, das übliche Format von Stammbaumprogrammen |
 
 ## So arbeitet er
@@ -47,7 +47,7 @@ flowchart LR
     B --> C["Er findet einen Hinweis"]
     C --> D{"Original lesbar?"}
     D -->|ja| E["Lesen, Bild sichern, du bestätigst"]
-    D -->|nein| F["Bleibt als unsicher markiert"]
+    D -->|nein| F["Eintrag mit Person und Datum: dokumentiert, zweite Hand. Nur Bandsignatur: eine Spur"]
     E --> G["Weiter zur nächsten Generation"]
     B -->|nichts gefunden| H["Andere Namen, Orte, Verwandte"]
     H --> B

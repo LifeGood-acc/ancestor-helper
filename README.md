@@ -36,7 +36,7 @@ Help me find my ancestors.
 | 🌍 **Knows that names change** | Tries other spellings, languages and scripts, and old and new place names |
 | 👨‍👩‍👧‍👦 **Follows the whole family** | Brothers, sisters, children and godparents often lead to the missing parents |
 | 📖 **Keeps a research book** | Remembers what was searched, also without success, so nothing is searched twice |
-| 📷 **Wants proof** | An index is only a hint. Proof means: the original was read and a picture kept |
+| 📷 **Says how sure each find is** | Best proof: the original read and a picture kept. A concrete register entry with person and date also counts as documented, but as second hand, not as an original read. A volume number alone stays a lead |
 | 🌳 **Reads your family tree** | Imports GEDCOM files, the usual format of family tree programs |
 
 ## How it works
@@ -47,7 +47,7 @@ flowchart LR
     B --> C["It finds a hint"]
     C --> D{"Original readable?"}
     D -->|yes| E["Read it, keep a picture, you confirm"]
-    D -->|no| F["Stays marked as uncertain"]
+    D -->|no| F["Entry with person and date: documented, second hand. Only a volume number: a lead"]
     E --> G["On to the next generation"]
     B -->|nothing found| H["Other names, places, relatives"]
     H --> B
