@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -431,10 +431,14 @@ def cmd_person_set(book, a):
     if a.field == "note":
         short(value)
     with book.write() as db:
-        before = may_be_living(row(db, "person", a.id))
+        was = row(db, "person", a.id)
+        before = may_be_living(was)
+        b0, d = year_max(was["birth"]), year_max(value) if a.field == "death" else None
+        # A death long ago, read in a record, for someone without a recent birth (e.g. a parent known only from a child's baptism): no extra yes.
+        long_ago = a.field == "death" and was["deceased"] != -1 and d is not None and d <= today().year - LIVING_YEARS and (b0 is None or b0 <= today().year - LIVING_YEARS)
         change(db, "person", a.id, a.field, value, a.reason)
         infer(db)
-        if before and not may_be_living(row(db, "person", a.id)):
+        if before and not may_be_living(row(db, "person", a.id)) and not long_ago:
             only_user(a, "After this change the person counts as dead.")
     return dict(id=a.id)
 
@@ -894,13 +898,12 @@ def told_by_user(origin):
 
 
 def good_find(f):
-    """A find that may go into an online tree: record read by the helper or told by the user, confirmed by the user, reading not marked unsure."""
-    return f["level"] in ("original", "family") and f["confirmed"] and "[?]" not in (f["note"] or "")
+    """A find that may go into an online tree: the record, a read entry, a church-book index (second hand) or the user's word. Not: [?], helper-agent readings not checked."""
+    return f["level"] in ("original", "read", "index", "family") and "[?]" not in (f["note"] or "")
 
 
 def cmd_relation_proof(book, a):
     """Which logged find shows this relation (the child's baptism naming the parents, the marriage record...)."""
-    need(a.user_said_yes, "ASK_USER", "Show the user the record and say which relation it shows; only after the user agrees.")
     with book.write() as db:
         r = row(db, "relation", a.id)
         need(not r["refuted"], "REFUTED", "This relation was marked as wrong.")
@@ -939,9 +942,7 @@ def cmd_publish_check(book, a):
         for r in rels:
             if a.person and a.person not in (r["a"], r["b"]):
                 continue
-            told = told_by_user(r["origin"])
-            why = [] if told or proof.get(r["id"]) in good_ids else [
-                "no find shows this relation (relation-proof)" if r["id"] not in proof else "the find for this relation is not ready (confirm it, read the record)"]
+            why = ["the record linked to this relation is unsure ([?] or an unchecked helper-agent reading)"] if r["id"] in proof and proof[r["id"]] not in good_ids else []
             if r["a"] in hidden or r["b"] in hidden:
                 why.append("a person in it may be alive")
             (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"why": why} if why else {})))
@@ -956,12 +957,8 @@ def cmd_publish_check(book, a):
             mine = [r for r in rels if p["id"] in (r["a"], r["b"])]
             support = [f for q in qs.get(p["id"], []) for f in by_q.get(q, [])] + [by_id[proof[r["id"]]] for r in mine if proof.get(r["id"]) in by_id]
             about = set(qs.get(p["id"], [])) | {q for r in mine if r["kind"] == "parent" and r["a"] == p["id"] for q in qs.get(r["b"], [])}   # the child's questions are about this parent
-            if not told_by_user(p["origin"]) and not any(good_find(f) for f in support):
-                levels = {f["level"] for f in support}
-                why.append("no find yet" if not support else
-                           "read by a helper agent only, not read again" if "agent" in levels and not levels & {"original", "family"} else
-                           "only an index, a transcript or a reading without picture" if levels <= {"index", "read", "agent"} else
-                           "finds not confirmed by the user")
+            if support and not any(good_find(f) for f in support) and {f["level"] for f in support} == {"agent"}:
+                why.append("read by a helper agent only, not checked yet")
             if any("[?]" in (f["note"] or "") for f in support if not good_find(f)):
                 why.append("a reading is marked [?]")
             for q in about:
@@ -971,12 +968,13 @@ def cmd_publish_check(book, a):
                     if h["id"] in against and h["status"] != "refuted":
                         why.append(f"evidence against hypothesis {h['id']}")
             hints = [f["id"] for f in support if good_find(f) and unsure(f["note"], note=True)]
-            entry = dict(id=p["id"], name="living" if off_limits(p) else p["name"], **({"check_notes": hints} if hints else {}))
+            second = bool(support) and not any(f["level"] in ("original", "family") for f in support if good_find(f))
+            entry = dict(id=p["id"], name="living" if off_limits(p) else p["name"], **({"check_notes": hints} if hints else {}), **({"second_hand": True} if second else {}))
             (unsure_list if why else ready).append(dict(entry, why=sorted(set(why))) if why else entry)
     out = dict(ready=ready[:LIST_MAX], unsure=unsure_list[:LIST_MAX], total_ready=len(ready), total_unsure=len(unsure_list),
                relations_ready=rel_ok[:LIST_MAX], relations_unsure=rel_bad[:LIST_MAX],
-               message="Only 'ready' people and 'relations_ready' may go into an online tree, and only after the user has seen the unsure lists and said yes. "
-                       "Unsure readings, [?], hypotheses and helper-agent readings stay in this book until they are cleared. check_notes: notes that sound unsure, read them first.")
+               message="'ready' and 'relations_ready' may go into the online tree; mark second_hand ones as index or transcript there. "
+                       "Hold back only what is listed as unsure ([?], open hypotheses or contradictions, unchecked helper-agent readings, people who may be alive) and show it to the user.")
     if max(len(ready), len(unsure_list), len(rel_ok), len(rel_bad)) > LIST_MAX:
         out["truncated"] = True
     return out
@@ -995,7 +993,7 @@ def clarify_items(db):
             continue
         s = row(db, "search", f["id"])
         base = dict(link=f["link"], image=s["image"], question=f["text"], person=f["person"], note=f["note"])
-        if "[?]" in (f["note"] or "") or unsure(f["note"], note=True):
+        if "[?]" in (f["note"] or ""):
             items.append(dict(base, key=f"search:{f['id']}", kind="reading",
                               ask="I am not sure how to read this entry. Can you read it (link or picture), or shall we leave it open?"))
         elif f["level"] == "agent":
