@@ -1,0 +1,29 @@
+# Contributing to Ancestor Helper
+
+Thanks for helping improve an open-source genealogy research companion.
+
+## First steps
+
+- Check the English [README](README.md) or [German README](README.de.md).
+- Read [the research method](ancestor-helper/references/method.md) and the [skill instructions](ancestor-helper/SKILL.md) before changing research behaviour.
+- Use a separate branch and submit a pull request. Keep changes focused and explain the expected behaviour.
+
+## Testing
+
+Python 3.9+ is required; there are no third-party runtime dependencies.
+
+```sh
+python3 -I -B tests/test_helper.py
+```
+
+Use fictional people, reserved example URLs, temporary research books and mocked network responses. Never include actual family records, credentials, private information or database backups in an issue, fixture or pull request.
+
+Add regression tests for changed behaviour, including older research books where relevant. Ensure the assistant's instructions, the chat-only version, and both READMEs remain consistent. Check that changes do not silently grant new source permissions or weaken privacy protections.
+
+## Report a problem
+
+Include the Python version, OS, helper version, steps using a fictional example, and expected versus actual output. Remove names, identifiers, private archive URLs and local paths before sharing.
+
+## Documentation graphics
+
+The PNGs in `docs/` are original project illustrations, not real archival records. Keep English and German versions in sync; provide descriptive alt text in both READMEs.

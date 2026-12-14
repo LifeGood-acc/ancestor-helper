@@ -1340,9 +1340,9 @@ class PublishCheck(Base):
         f = self.parent("Anna Catharina Schuh?")
         self.assertIn("unsure in name", self.state(f))
 
-    def test_index_only_parent_is_unsure(self):
+    def test_register_index_parent_is_second_hand(self):
         m = self.parent("Margaretha Reeser")
-        self.shows(self.found("--seen", "index", "--years", "1773")["id"])
+        self.shows(self.found("--seen", "index", "--index-kind", "register", "--years", "1773")["id"])
         r = self.run_("publish-check", "--person", m)          # church-book index: ready, marked second hand
         self.assertEqual(r["ready"][0].get("second_hand"), True)
 
@@ -1428,7 +1428,7 @@ class PublishCheck(Base):
         path = os.path.join(self.dir, "research.db")
         os.chmod(path, 0o444)
         try:
-            self.assertEqual(self.run_("publish-check")["total_unsure"], 0)
+            self.assertEqual(self.run_("publish-check")["total_unsure"], 1)
         finally:
             os.chmod(path, 0o644)
 
@@ -1488,7 +1488,7 @@ class PublishCheck(Base):
     def test_only_real_doubts_hold_back(self):
         # a parent from the church-book index, never confirmed: ready, second hand; a link to an unsure reading: held back
         x = self.parent("Johann Martin Widmann")
-        i = self.found("--seen", "index", "--years", "1773")["id"]
+        i = self.found("--seen", "index", "--index-kind", "register", "--years", "1773")["id"]
         self.shows(i)
         r = self.run_("publish-check", "--person", x)
         self.assertEqual((r["total_unsure"], r["ready"][0].get("second_hand"), len(r["relations_ready"])), (0, True, 1))
@@ -1497,8 +1497,8 @@ class PublishCheck(Base):
         self.shows(u)
         r = self.run_("publish-check", "--person", y)
         self.assertEqual(len(r["relations_unsure"]), 1)
-        nobody = self.parent("Ohne Beleg")             # no record in this book: no doubt either
-        self.assertEqual(self.state(nobody), "ready")
+        nobody = self.parent("Ohne Beleg")             # no record: retain as a lead
+        self.assertIn("no publication-ready source or explicitly user-provided information", self.state(nobody))
 
     def test_parent_known_from_child_dies_without_asking(self):
         k = self.run_("person-add", "--name", "Michael Kampfl", "--origin", "book")["id"]
@@ -1514,6 +1514,72 @@ class PublishCheck(Base):
         self.assertEqual(self.state(told), "ready")
         overall = self.run_("publish-check")
         self.assertEqual(overall["total_ready"] + overall["total_unsure"], 3)
+
+
+
+class QualityRegression(Base):
+    def test_standard_setup(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.dir = os.path.join(t, "book")
+            self.run_("init")
+            self.assertEqual(self.code("setup-standard"), "ASK_USER")
+            setup = self.run_("setup-standard", "--user-said-yes")["settings"]
+            self.assertEqual((setup["mode"], setup["leads"], setup["forbidden_sites"]), ("standard", "fair", "never"))
+            self.run_("setting", "requests", "none")
+            self.assertEqual(self.run_("setup-standard", "--user-said-yes")["settings"]["requests"], "none")
+
+    def test_standard_setup_keeps_partial_choices(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.dir = os.path.join(t, "book")
+            self.run_("init")
+            self.run_("setting", "leads", "good")
+            self.assertEqual(self.code("setup-standard", "--user-said-yes"), "CUSTOM_SETUP")
+            self.assertEqual(self.run_("setting")["settings"]["leads"], "good")
+            self.assertEqual(self.run_("setting")["settings"]["setup"], "open")
+
+    def test_unrelated_temp_folder_does_not_block_durable_target(self):
+        old = H.TEMPORARY
+        try:
+            H.TEMPORARY = (os.path.join(self.t.name, "unrelated"),)
+            os.mkdir(H.TEMPORARY[0])
+            self.dir = os.path.join(self.t.name, "new")
+            self.run_("init")
+            self.assertTrue(os.path.exists(os.path.join(self.dir, "research.db")))
+        finally:
+            H.TEMPORARY = old
+
+    def test_impossible_parent_kept_but_not_published(self):
+        p = self.run_("person-add", "--name", "Parent", "--birth", "1850", "--death", "1920", "--origin", "told by user")["id"]
+        c = self.run_("person-add", "--name", "Child", "--birth", "1830", "--death", "1890", "--origin", "told by user")["id"]
+        self.run_("relate", "parent", p, c, "--origin", "told by user")
+        view = self.run_("publish-check", "--person", p)
+        self.assertEqual(view["total_unsure"], 1)
+        self.assertIn("parent was born in or after the child's birth year", view["relations_unsure"][0]["why"])
+        self.assertFalse(view["relations_ready"])
+        self.assertEqual(self.run_("status")["persons"], 2)
+
+    def test_approximate_year_and_posthumous_child(self):
+        p = self.run_("person-add", "--name", "Parent", "--birth", "abt 1800", "--death", "1830", "--origin", "told by user")["id"]
+        c = self.run_("person-add", "--name", "Child", "--birth", "1831", "--death", "1890", "--origin", "told by user")["id"]
+        self.run_("relate", "parent", p, c, "--origin", "told by user")
+        self.assertEqual(len(self.run_("publish-check")["relations_ready"]), 1)
+
+    def test_copied_tree_and_unknown_index_stay_leads(self):
+        p = self.run_("person-add", "--name", "Unknown provenance", "--birth", "1850", "--origin", "copied tree")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "parents?")["id"]
+        sid = self.yellow()
+        for year, extra in (("1850", ("--index-kind", "tree")), ("1851", ())):
+            self.run_("log", "--question", q, "--source", sid, "--result", "found", "--link", "https://archive.example/item", "--seen", "index", "--years", year, *extra)
+        r = self.run_("publish-check")
+        self.assertEqual(r["total_ready"], 0)
+        self.assertEqual(r["total_unsure"], 1)
+
+    def test_same_years_distinct_volumes(self):
+        for volume in ("A-1", "A-2"):
+            self.run_("book-add", "--place", "Test Parish", "--record", "births", "--years", "1800-1810", "--volume", volume, "--state", "open")
+        self.run_("book-add", "--place", "Test Parish", "--record", "births", "--years", "1800-1810", "--volume", "A-1", "--state", "read")
+        books = self.run_("books")["books"]
+        self.assertEqual({b["volume"]: b["state"] for b in books}, {"A-1": "read", "A-2": "open"})
 
 
 if __name__ == "__main__":

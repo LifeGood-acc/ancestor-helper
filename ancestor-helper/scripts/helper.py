@@ -26,7 +26,9 @@ BOOK_STATES = ("read", "partly", "open", "blocked", "offline")
 BROWSERS = ("helper", "own")    # the AI program's browser, the user's everyday browser
 NOTES_TYPES = (".md", ".txt", ".json", ".jsonl", ".csv", ".ged", ".html", ".htm")
 
-TEMPORARY = ("/home/claude", "/mnt/user-data")       # sandboxes of AI chats
+TEMPORARY = ("/home/claude", "/mnt/user-data")       # known temporary storage roots; not a general environment test
+STANDARD_SETUP = {"mode": "standard", "scope": "question", "effort": "few", "requests": "last",
+                  "leads": "fair", "forbidden_sites": "never", "setup": "done"}
 
 SCHEMA = """
 PRAGMA user_version=1;
@@ -57,7 +59,7 @@ CREATE TABLE history(id INTEGER PRIMARY KEY, at TEXT NOT NULL, tbl TEXT NOT NULL
   field TEXT NOT NULL, old TEXT, reason TEXT NOT NULL);
 """
 BOOKS = """CREATE TABLE IF NOT EXISTS book(id INTEGER PRIMARY KEY, place TEXT NOT NULL, faith TEXT, record TEXT, years TEXT,
-  state TEXT NOT NULL CHECK(state IN('read','partly','open','blocked','offline')), missing TEXT, link TEXT,
+  state TEXT NOT NULL CHECK(state IN('read','partly','open','blocked','offline')), missing TEXT, link TEXT, volume TEXT,
   search INTEGER REFERENCES search(id), created TEXT NOT NULL)"""        # also added to older research books
 # How a find was seen: the record itself, or only an index. One row per search, same number. Also added to older research books.
 PROOF = """CREATE TABLE IF NOT EXISTS proof(id INTEGER PRIMARY KEY REFERENCES search(id),
@@ -71,8 +73,11 @@ EXTRA = ("""CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTE
          """CREATE TABLE IF NOT EXISTS relproof(relation INTEGER PRIMARY KEY REFERENCES relation(id), search INTEGER NOT NULL REFERENCES search(id), at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS reader(search INTEGER PRIMARY KEY REFERENCES search(id), by TEXT NOT NULL, at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY, hypothesis INTEGER NOT NULL REFERENCES hypothesis(id),
-  side TEXT NOT NULL CHECK(side IN('for','against')), text TEXT NOT NULL, search INTEGER REFERENCES search(id), link TEXT, at TEXT NOT NULL)""")
+  side TEXT NOT NULL CHECK(side IN('for','against')), text TEXT NOT NULL, search INTEGER REFERENCES search(id), link TEXT, at TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS index_kind(search INTEGER PRIMARY KEY REFERENCES search(id),
+  kind TEXT NOT NULL CHECK(kind IN('register','transcription','tree','unknown')))""")
 HYPO_STATES = ("open", "likely", "refuted", "proven")
+INDEX_KINDS = ("register", "transcription", "tree", "unknown")
 READERS = ("self", "agent", "user")     # who read the record: the helper itself, a helper agent (subagent, worker), the user
 # Marks of an unsure reading or guess. Such text never goes into an online tree.
 UNSURE = re.compile(r"\[\?\]|\?|\b(unsicher|vermutlich|wahrscheinlich|unklar|fraglich|probably|possibly|perhaps|unclear|uncertain|unsure)\b", re.I)
@@ -229,6 +234,9 @@ class Book:
             if not there(db):
                 with contextlib.suppress(sqlite3.OperationalError):     # a write-protected book can still be read
                     db.execute(table)
+        if has_books(db) and "volume" not in {r[1] for r in db.execute("PRAGMA table_info(book)")}:
+            with contextlib.suppress(sqlite3.OperationalError):
+                db.execute("ALTER TABLE book ADD COLUMN volume TEXT")
         for table in EXTRA:
             with contextlib.suppress(sqlite3.OperationalError):
                 db.execute(table)
@@ -342,7 +350,14 @@ def settings(db):
 
 # ---------- commands ----------
 def cmd_init(book, a):
-    need(not any(os.path.isdir(d) for d in TEMPORARY), "TEMPORARY", "Files in this chat vanish. Make no research book. Follow references/try-it.md below its line.")
+    target = os.path.realpath(book.dir)
+    for root in TEMPORARY:
+        root = os.path.realpath(root)
+        try:
+            temporary = os.path.commonpath((target, root)) == root
+        except ValueError:  # different Windows drives
+            temporary = False
+        need(not temporary, "TEMPORARY", "This research folder is in known temporary storage. Choose durable storage or use the chat version.")
     for d in ("evidence", "backups"):
         os.makedirs(book.sub(d), exist_ok=True)
     if os.path.exists(book.path):
@@ -708,6 +723,21 @@ def cmd_setting(book, a):
     return dict(settings={a.key: v})
 
 
+def cmd_setup_standard(book, a):
+    """Apply the safe standard answers in one step, after the user asked for standard."""
+    only_user(a, "The user must choose the standard setup.")
+    with book.write() as db:
+        current = settings(db)
+        if current["setup"] == "done":
+            return dict(settings=current, message="Setup already done; existing choices kept.")
+        # Do not silently replace choices from a partially configured project.
+        explicit = {r["key"]: r["value"] for r in db.execute("SELECT * FROM setting")}
+        conflicts = [k for k, v in STANDARD_SETUP.items() if k != "setup" and k in explicit and explicit[k] != v]
+        need(not conflicts, "CUSTOM_SETUP", "This book already has custom answers: " + ", ".join(conflicts) + ". Finish setup with those answers instead.")
+        db.executemany("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", STANDARD_SETUP.items())
+    return dict(settings=STANDARD_SETUP.copy(), message="Standard setup saved.")
+
+
 def cmd_session(book, a):
     """Start the search time the user chose."""
     with book.write() as db:
@@ -889,7 +919,7 @@ TREE_FIELDS = ("name", "birth", "birth_place", "death", "death_place")
 LIST_MAX = 300
 
 
-TOLD = ("user", "told by user", "told by the user")
+TOLD = ("user", "told by user", "told by the user", "told by family")
 
 
 def told_by_user(origin):
@@ -898,8 +928,32 @@ def told_by_user(origin):
 
 
 def good_find(f):
-    """A find that may go into an online tree: the record, a read entry, a church-book index (second hand) or the user's word. Not: [?], helper-agent readings not checked."""
-    return f["level"] in ("original", "read", "index", "family") and "[?]" not in (f["note"] or "")
+    """Publication support: original/read record, identified register index or transcription, or family information."""
+    return (f["level"] in ("original", "read", "family") or
+            f["level"] == "index" and f.get("index_kind") in ("register", "transcription")) and "[?]" not in (f["note"] or "")
+
+
+def exact_year(text):
+    """Use only unambiguous calendar years for contradiction checks, never approximate dates."""
+    if text and re.fullmatch(r"[1-9][0-9]{3}(?:-[0-9]{2}-[0-9]{2})?", text.strip()):
+        return int(text.strip()[:4])
+    return None
+
+
+def date_conflicts(p):
+    b, d = exact_year(p["birth"]), exact_year(p["death"])
+    return ["death year precedes birth year"] if b is not None and d is not None and d < b else []
+
+
+def parent_conflicts(parent, child):
+    p, c = exact_year(parent["birth"]), exact_year(child["birth"])
+    death = exact_year(parent["death"])
+    why = []
+    if p is not None and c is not None and p >= c:
+        why.append("parent was born in or after the child's birth year")
+    if death is not None and c is not None and death + 1 < c:
+        why.append("parent died more than one year before the child's birth")
+    return why
 
 
 def cmd_relation_proof(book, a):
@@ -922,7 +976,7 @@ def cmd_publish_check(book, a):
         if a.person:
             p0 = row(db, "person", a.person)
             need(not p0["refuted"], "REFUTED", "This person was marked as wrong.")
-        people = [p for p in db.execute("SELECT * FROM person WHERE refuted IS NULL ORDER BY id") if not a.person or p["id"] == a.person]
+        people = db.execute("SELECT * FROM person WHERE refuted IS NULL ORDER BY id").fetchall()
         by_q, by_id = {}, {}
         for f in finds(db):
             by_q.setdefault(f["question"], []).append(f)
@@ -936,27 +990,46 @@ def cmd_publish_check(book, a):
             hyp.setdefault(h["question"], []).append(h)
         against = {e["hypothesis"] for e in db.execute("SELECT hypothesis FROM evidence WHERE side='against'")} if has_table(db, "evidence") else set()
         proof = {r["relation"]: r["search"] for r in db.execute("SELECT * FROM relproof")} if has_table(db, "relproof") else {}
+        all_people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
         rels = db.execute("SELECT * FROM relation WHERE refuted IS NULL").fetchall()
-        hidden = {p["id"] for p in db.execute("SELECT * FROM person") if off_limits(p) or may_be_living(p)}
+        hidden = {p["id"] for p in all_people.values() if off_limits(p) or may_be_living(p)}
+        by_person = {}
+        for r in rels:
+            by_person.setdefault(r["a"], []).append(r)
+            by_person.setdefault(r["b"], []).append(r)
+        conflicting = {}
         rel_ok, rel_bad = [], []
         for r in rels:
-            if a.person and a.person not in (r["a"], r["b"]):
-                continue
-            why = ["the record linked to this relation is unsure ([?] or an unchecked helper-agent reading)"] if r["id"] in proof and proof[r["id"]] not in good_ids else []
+            why = []
+            if r["id"] in proof and proof[r["id"]] not in good_ids:
+                why.append("the linked record does not provide publication-ready evidence")
+            elif r["id"] not in proof and not told_by_user(r["origin"]):
+                why.append("no record or explicitly user-provided relationship")
+            pa, pb = all_people[r["a"]], all_people[r["b"]]
+            if pa["refuted"] or pb["refuted"]:
+                why.append("a person in it was refuted")
+            if r["kind"] == "parent":
+                chronology = parent_conflicts(pa, pb)
+                why.extend(chronology)
+                for pid in (r["a"], r["b"]):
+                    if chronology:
+                        conflicting.setdefault(pid, []).extend(chronology)
             if r["a"] in hidden or r["b"] in hidden:
                 why.append("a person in it may be alive")
             (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"why": why} if why else {})))
         ready, unsure_list = [], []
         for p in people:
-            why = []
+            why = date_conflicts(p) + conflicting.get(p["id"], [])
             if p["id"] in hidden:
                 why.append("may be alive: never into an online tree without the user")
             marked = [f for f in TREE_FIELDS if unsure(p[f])]
             if marked:
                 why.append("unsure in " + ", ".join(marked))
-            mine = [r for r in rels if p["id"] in (r["a"], r["b"])]
+            mine = by_person.get(p["id"], [])
             support = [f for q in qs.get(p["id"], []) for f in by_q.get(q, [])] + [by_id[proof[r["id"]]] for r in mine if proof.get(r["id"]) in by_id]
             about = set(qs.get(p["id"], [])) | {q for r in mine if r["kind"] == "parent" and r["a"] == p["id"] for q in qs.get(r["b"], [])}   # the child's questions are about this parent
+            if not any(good_find(f) for f in support) and not told_by_user(p["origin"]):
+                why.append("no publication-ready source or explicitly user-provided information")
             if support and not any(good_find(f) for f in support) and {f["level"] for f in support} == {"agent"}:
                 why.append("read by a helper agent only, not checked yet")
             if any("[?]" in (f["note"] or "") for f in support if not good_find(f)):
@@ -971,10 +1044,18 @@ def cmd_publish_check(book, a):
             second = bool(support) and not any(f["level"] in ("original", "family") for f in support if good_find(f))
             entry = dict(id=p["id"], name="living" if off_limits(p) else p["name"], **({"check_notes": hints} if hints else {}), **({"second_hand": True} if second else {}))
             (unsure_list if why else ready).append(dict(entry, why=sorted(set(why))) if why else entry)
+    unsure_ids = {p["id"] for p in unsure_list}
+    rel_bad.extend(dict(r, why=["one or both people are not publication-ready"]) for r in rel_ok if r["a"] in unsure_ids or r["b"] in unsure_ids)
+    rel_ok = [r for r in rel_ok if r["a"] not in unsure_ids and r["b"] not in unsure_ids]
+    if a.person:
+        ready = [p for p in ready if p["id"] == a.person]
+        unsure_list = [p for p in unsure_list if p["id"] == a.person]
+        rel_ok = [r for r in rel_ok if a.person in (r["a"], r["b"])]
+        rel_bad = [r for r in rel_bad if a.person in (r["a"], r["b"])]
     out = dict(ready=ready[:LIST_MAX], unsure=unsure_list[:LIST_MAX], total_ready=len(ready), total_unsure=len(unsure_list),
                relations_ready=rel_ok[:LIST_MAX], relations_unsure=rel_bad[:LIST_MAX],
                message="'ready' and 'relations_ready' may go into the online tree; mark second_hand ones as index or transcript there. "
-                       "Hold back only what is listed as unsure ([?], open hypotheses or contradictions, unchecked helper-agent readings, people who may be alive) and show it to the user.")
+                       "Keep unsure entries in the research book as leads. Resolve missing provenance, contradictions and unchecked readings before publication.")
     if max(len(ready), len(unsure_list), len(rel_ok), len(rel_bad)) > LIST_MAX:
         out["truncated"] = True
     return out
@@ -1158,6 +1239,7 @@ def finds(db):
     original = read in the record, picture kept; read = read, no picture; index = only an index, a transcript or a tree; family = told or shown at home."""
     proof = {r["id"]: r for r in db.execute("SELECT * FROM proof")} if has_proof(db) else {}
     agent = {r["search"] for r in db.execute("SELECT search FROM reader WHERE by='agent'")} if has_table(db, "reader") else set()
+    kinds = {r["search"]: r["kind"] for r in db.execute("SELECT * FROM index_kind")} if has_table(db, "index_kind") else {}
     out = []
     for s in db.execute("SELECT s.*, o.host, o.name, q.text, p.name AS person FROM search s JOIN source o ON o.id=s.source JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person"
                         " WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id").fetchall():
@@ -1171,6 +1253,7 @@ def finds(db):
         if s["id"] in agent and level in ("original", "read"):
             level = "agent"                     # read by a helper agent: a lead until the helper or the user has read it again
         out.append(dict(id=s["id"], question=s["question"], person=s["person"], text=s["text"], source=s["name"], link=s["link"], level=level,
+                        index_kind=kinds.get(s["id"], "unknown") if level == "index" else None,
                         why=p and p["why"], todo=level == "agent" or level == "index" and not (p and p["why"]), confirmed=s["confirmed"], note=s["note"]))
     return out
 
@@ -1210,6 +1293,7 @@ def cmd_original(book, a):
     need(image or why, "NO_IMAGE", "Give the picture of the entry (--image), or say why there is none (--why).")
     seen = a.seen or ("original" if image else "index")
     need(not (image and seen == "index"), "BAD_VALUE", "A picture here must show the record itself. Only the index? Leave out --image and say --why the record cannot be read.")
+    need(not a.index_kind or seen == "index", "BAD_VALUE", "--index-kind is only for index findings.")
     with book.write() as db:
         s = row(db, "search", a.id)
         need(s["result"] == "found" and not s["refuted"], "NOT_FOUND_ENTRY", "Only a find that still counts.")
@@ -1224,6 +1308,8 @@ def cmd_original(book, a):
         if a.link:
             change(db, "search", a.id, "link", a.link, "original read")
         put_proof(db, a.id, seen, why, "original read" if seen == "original" else "original not readable")
+        if a.index_kind:
+            db.execute("INSERT OR REPLACE INTO index_kind(search,kind) VALUES(?,?)", (a.id, a.index_kind))
         if seen == "original":
             if a.read_by == "self":
                 db.execute("DELETE FROM reader WHERE search=?", (a.id,))
@@ -1238,14 +1324,17 @@ def cmd_originals(book, a):
     with book.read() as db:
         rows = [f for f in finds(db) if f["level"] in ("index", "read", "agent")]
     todo = [f for f in rows if f["todo"]]
-    keep = ("id", "question", "person", "text", "source", "link", "level", "why", "todo")
+    keep = ("id", "question", "person", "text", "source", "link", "level", "index_kind", "why", "todo")
     return dict(to_read=len(todo), finds=[{k: f[k] for k in keep if f[k] is not None} for f in (todo + [f for f in rows if not f["todo"]])[:60]],
                 message="to_read: open the record itself (also those a helper agent read), then 'original ID'. The others have a reason why not.")
 
 
 def cmd_log(book, a):
     why = reason(a.why) if a.result == "found" else None
+    need(not a.index_kind or a.result == "found" and a.seen == "index", "BAD_VALUE", "--index-kind is only for index findings.")
     key = scope_key(a.years, a.pages, a.spellings, a.place, a.faith, a.record)
+    if a.volume:
+        key += "|" + norm(a.volume)
     link, image = a.link, None
     if link:
         host_of(link)
@@ -1259,7 +1348,7 @@ def cmd_log(book, a):
         need(link or image, "NO_PROOF", "A find counts only with a link or an image. Otherwise keep it as a note in not_found.")
         need(a.seen, "SEEN", "Did you read the record itself (--seen original) or only an index, a transcript or someone's tree (--seen index)?")
         need(a.seen == "index" or image or why, "NO_IMAGE", "Read in the record? Keep one picture of the entry (--image). Really impossible? --why REASON.")
-    need(a.place or not (a.faith or a.record or a.missing or a.complete), "NO_PLACE", "A book entry needs --place.")
+    need(a.place or not (a.faith or a.record or a.missing or a.complete or a.volume), "NO_PLACE", "A book entry needs --place.")
     need(not a.complete or a.years, "NO_SCOPE", "--complete needs --years: which years were read from first to last page?")
     need(not (a.complete and a.missing), "BAD_VALUE", "Either --complete or --missing.")
     if a.result == "not_found":
@@ -1277,9 +1366,11 @@ def cmd_log(book, a):
         out = dict(id=cur.lastrowid, result=a.result)
         if a.place:
             state = "blocked" if a.result in ("blocked", "unreadable") else "read" if a.complete else "partly"
-            out["book"] = put_book(db, a.place, a.faith, a.record, a.years, state, a.missing, link, cur.lastrowid)
+            out["book"] = put_book(db, a.place, a.faith, a.record, a.years, state, a.missing, link, cur.lastrowid, a.volume)
         if a.result == "found" and not family:
             put_proof(db, out["id"], a.seen, why, "logged")
+            if a.index_kind:
+                db.execute("INSERT INTO index_kind(search,kind) VALUES(?,?)", (out["id"], a.index_kind))
         if a.read_by != "self":
             db.execute("INSERT INTO reader(search,by,at) VALUES(?,?,?)", (out["id"], a.read_by, now().isoformat()))
     if a.result == "found":
@@ -1293,27 +1384,28 @@ def cmd_log(book, a):
     return out
 
 
-def book_key(place, faith, record, years):
-    return plain(place), plain(faith), plain(record), norm(re.sub(r"\s*[-\u2013]\s*", " ", years or ""))
+def book_key(place, faith, record, years, volume=None):
+    return plain(place), plain(faith), plain(record), norm(re.sub(r"\s*[-\u2013]\s*", " ", years or "")), norm(volume or "")
 
 
-def put_book(db, place, faith, record, years, state, missing, link, search):
-    """One row per place, religion, kind of record and years. A read book never becomes less read by itself."""
+def put_book(db, place, faith, record, years, state, missing, link, search, volume=None):
+    """One row per place, record type, years and optional stable archive volume ID."""
+    volume = short(volume, "volume")
     if link:
         host_of(link)
     for v in (place, faith, record, years, missing):
         short(v, "book entry")
     need(norm(place), "NO_PLACE", "Which place?")
     for b in db.execute("SELECT b.*, s.refuted FROM book b LEFT JOIN search s ON s.id=b.search").fetchall():
-        if book_key(b["place"], b["faith"], b["record"], b["years"]) == book_key(place, faith, record, years):
+        if book_key(b["place"], b["faith"], b["record"], b["years"], b["volume"]) == book_key(place, faith, record, years, volume):
             rank = {"blocked": 0, "offline": 0, "open": 0, "partly": 1, "read": 2}
             if b["refuted"] or rank[state] >= rank[b["state"]] or state == "partly" and missing:     # a gap found later counts
                 for f, v in (("state", state), ("missing", None if state == "read" else missing or b["missing"]), ("link", link or b["link"]), ("search", search or b["search"])):
                     if v != b[f]:
                         change(db, "book", b["id"], f, v, "read again")
             return b["id"]
-    return db.execute("INSERT INTO book(place,faith,record,years,state,missing,link,search,created) VALUES(?,?,?,?,?,?,?,?,?)",
-                      (place.strip(), faith, record, years, state, missing, link, search, now().isoformat())).lastrowid
+    return db.execute("INSERT INTO book(place,faith,record,years,state,missing,link,search,created,volume) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (place.strip(), faith, record, years, state, missing, link, search, now().isoformat(), volume)).lastrowid
 
 
 def cmd_book_add(book, a):
@@ -1322,15 +1414,15 @@ def cmd_book_add(book, a):
         if a.search:
             row(db, "search", a.search)
         need(a.state not in ("read", "partly") or a.search or a.years, "NO_SCOPE", "Which years were read (--years), or in which search (--search)?")
-        return dict(id=put_book(db, a.place, a.faith, a.record, a.years, a.state, a.missing, a.link, a.search))
+        return dict(id=put_book(db, a.place, a.faith, a.record, a.years, a.state, a.missing, a.link, a.search, a.volume))
 
 
 def cmd_book_set(book, a):
     with book.write() as db:
         v = short(a.value.strip(), "value")
-        need(norm(v) or a.field == "missing", "BAD_VALUE", "Give a value.")
+        need(norm(v) or a.field in ("missing", "volume"), "BAD_VALUE", "Give a value.")
         new = dict(row(db, "book", a.id), **{a.field: v})
-        same = [b["id"] for b in db.execute("SELECT * FROM book WHERE id<>?", (a.id,)) if book_key(*(b[k] for k in BOOK_KEY)) == book_key(*(new[k] for k in BOOK_KEY))]
+        same = [b["id"] for b in db.execute("SELECT * FROM book WHERE id<>?", (a.id,)) if book_key(*(b[k] for k in BOOK_KEY), b["volume"]) == book_key(*(new[k] for k in BOOK_KEY), new["volume"])]
         need(not same, "EXISTS", f"That is already book number {same and same[0]}.")
         change(db, "book", a.id, a.field, v or None, a.reason)
     return dict(id=a.id)
@@ -1348,6 +1440,7 @@ def book_rows(db):
         return out
     for b in db.execute("SELECT b.*, s.refuted FROM book b LEFT JOIN search s ON s.id=b.search").fetchall():
         d = {k: b[k] for k in ("id", "place", "faith", "record", "years", "state", "missing", "link", "search")}
+        d["volume"] = b["volume"] if "volume" in b.keys() else None
         if b["refuted"]:
             d.update(state="open", missing="the reading was marked as wrong")
         out.append(d)
@@ -1358,7 +1451,7 @@ def cmd_books(book, a):
     """Which books are read, which are still missing?"""
     words = plain(a.query).split()
     with book.read() as db:
-        rows = [d for d in book_rows(db) if all(w in plain(f"{d['place']} {d['faith'] or ''} {d['record'] or ''} {d['years'] or ''}") for w in words)]
+        rows = [d for d in book_rows(db) if all(w in plain(f"{d['place']} {d['faith'] or ''} {d['record'] or ''} {d['years'] or ''} {d['volume'] or ''}") for w in words)]
         tagged = {d["search"] for d in book_rows(db)}
         untagged = sum(x["id"] not in tagged and x["scope_key"].count("|") < 5 for x in db.execute("SELECT id,scope_key FROM search WHERE refuted IS NULL"))      # log --place makes the longer key
     counts = {s: sum(d["state"] == s for d in rows) for s in BOOK_STATES}
@@ -1543,7 +1636,7 @@ def cmd_overview(book, a):
     last = [f for f in last if not may_be_living(f)]
     how = {"original": "&#128247;", "read": "&#128214;", "index": "&#128209;", "family": "&#127968;", "agent": "&#129302;"}      # camera, book, index cards, house
     sign = {"read": "&#10003;", "partly": "&#9680;", "open": "&#9675;", "blocked": "&#9888;", "offline": "&#10005;"}
-    bo = "".join(f"<tr><td>{sign[b['state']]}<td>{e(b['place'])}<td>{e(b['faith'])}<td>{e(b['record'])}<td>" + (f"<a href=\"{e(b['link'])}\">{e(b['years'] or '?')}</a>" if b["link"] else e(b["years"])) + f"<td><small>{e(b['missing'])}</small></tr>" for b in books)
+    bo = "".join(f"<tr><td>{sign[b['state']]}<td>{e(b['place'])}<td>{e(b['faith'])}<td>{e(b['record'])}{' · ' + e(b['volume']) if b['volume'] else ''}<td>" + (f"<a href=\"{e(b['link'])}\">{e(b['years'] or '?')}</a>" if b["link"] else e(b["years"])) + f"<td><small>{e(b['missing'])}</small></tr>" for b in books)
     bo = f"<h2>&#128214; {sum(b['state'] == 'read' for b in books)} {sign['read']} &nbsp; {sum(b['state'] == 'partly' for b in books)} {sign['partly']} &nbsp; {sum(b['state'] == 'open' for b in books)} {sign['open']} &nbsp; {sum(b['state'] in ('blocked', 'offline') for b in books)} {sign['offline']}</h2><table>{bo}</table>" if books else ""
     li = "".join(f"<li>{e(q['text'])} <small>({e(q['person'])}, {q['searches']}&times;)</small></li>" for q in s["questions"] if not q["maybe_living"]) or "<li>&ndash;</li>"
     fi = "".join(f"<li>{'&#10003;' if f['confirmed'] else '?'} {how.get(level[f['id']], '?')} {e(f['text'])}: {e(f['note'])} " + (f"<a href=\"{e(f['link'])}\">{e(f['name'])}</a>" if f["link"] else e(f["name"])) + "</li>" for f in last) or "<li>&ndash;</li>"
@@ -1566,7 +1659,7 @@ def cmd_export(book, a):
         hidden_q = {r["id"] for r in db.execute("SELECT id,person FROM question") if r["person"] in living}
         hidden_s = {r["id"] for r in db.execute("SELECT id,question FROM search") if r["question"] in hidden_q}
         hidden_h = {r["id"] for r in db.execute("SELECT id,question FROM hypothesis") if r["question"] in hidden_q} if has_table(db, "hypothesis") else set()
-        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()) + tuple(x for x in ("reader", "relproof") if has_table(db, x)):
+        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()) + tuple(x for x in ("reader", "relproof", "index_kind") if has_table(db, x)):
             rows = db.execute(f"SELECT * FROM {t}")
             path = book.sub("export", t + ".csv")
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -1579,7 +1672,7 @@ def cmd_export(book, a):
                         r = {k: v if k in ("id", "created") else "living" if k == "name" else None for k, v in r.items()}
                     if t == "question" and r["id"] in hidden_q or t == "search" and r["question"] in hidden_q:
                         continue
-                    if t in ("book", "reader", "relproof") and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
+                    if t in ("book", "reader", "relproof", "index_kind") and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
                         continue
                     if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q or r["tbl"] in ("search", "proof") and r["row"] in hidden_s
                                             or r["tbl"] == "hypothesis" and r["row"] in hidden_h):
@@ -1858,6 +1951,7 @@ def parser():
     cmd("init", cmd_init)
     cmd("status", cmd_status)
     cmd("setting", cmd_setting, A("key", nargs="?"), A("value", nargs="?"), yes)
+    cmd("setup-standard", cmd_setup_standard, yes)
     cmd("session", cmd_session)
     cmd("person-add", cmd_person_add, R("--name"), R("--origin"), A("--sex"), A("--birth"), A("--birth-place"), A("--death"), A("--death-place"), A("--deceased", action="store_true"), A("--note"), yes)
     cmd("person-set", cmd_person_set, A("id", **num), R("--field", choices=PERSON_FIELDS), R("--value"), R("--reason"), yes)
@@ -1888,16 +1982,16 @@ def parser():
     cmd("unblock", cmd_unblock, R("--source", **num), R("--reason"), yes)
     cmd("captcha-solved", cmd_captcha_solved, R("--source", **num), A("--browser", choices=BROWSERS), yes)
     cmd("log", cmd_log, R("--question", **num), R("--source", **num), R("--result", choices=RESULTS), A("--years"), A("--pages"), A("--spellings"), A("--note"), A("--link"), A("--image"), A("--again"),
-        A("--place"), A("--faith"), A("--record"), A("--missing"), A("--complete", action="store_true"), A("--seen", choices=SEEN), A("--why"),
+        A("--place"), A("--faith"), A("--record"), A("--volume", help="stable archive volume or signature"), A("--missing"), A("--complete", action="store_true"), A("--seen", choices=SEEN), A("--index-kind", choices=INDEX_KINDS), A("--why"),
         A("--read-by", choices=READERS, default="self", help="who read the record: self, agent (a helper agent), user"))
-    cmd("original", cmd_original, A("id", **num), A("--image"), A("--why"), A("--link"), A("--seen", choices=SEEN), A("--read-by", choices=READERS, default="self"))
+    cmd("original", cmd_original, A("id", **num), A("--image"), A("--why"), A("--link"), A("--seen", choices=SEEN), A("--index-kind", choices=INDEX_KINDS), A("--read-by", choices=READERS, default="self"))
     cmd("publish-check", cmd_publish_check, A("--person", **num))
     cmd("clarify", cmd_clarify)
     cmd("clarify-answer", cmd_clarify_answer, A("key"), A("--reading"), A("--field", choices=TREE_FIELDS), A("--value"), A("--leave", action="store_true"), A("--reason"), yes)
     cmd("relation-proof", cmd_relation_proof, A("id", **num), R("--search", **num), yes, help="relation ID: the find that shows it")
     cmd("originals", cmd_originals)
-    cmd("book-add", cmd_book_add, R("--place"), A("--faith"), A("--record"), A("--years"), A("--state", choices=BOOK_STATES, default="open"), A("--missing"), A("--link"), A("--search", **num))
-    cmd("book-set", cmd_book_set, A("id", **num), R("--field", choices=("place", "faith", "record", "years", "missing")), R("--value"), R("--reason"))
+    cmd("book-add", cmd_book_add, R("--place"), A("--faith"), A("--record"), A("--years"), A("--volume", help="stable archive volume or signature"), A("--state", choices=BOOK_STATES, default="open"), A("--missing"), A("--link"), A("--search", **num))
+    cmd("book-set", cmd_book_set, A("id", **num), R("--field", choices=("place", "faith", "record", "years", "missing", "volume")), R("--value"), R("--reason"))
     cmd("book-state", cmd_book_state, A("id", **num), A("state", choices=BOOK_STATES), R("--reason"))
     cmd("books", cmd_books, A("query", nargs="?"), A("--state", choices=BOOK_STATES, action="append"))
     cmd("confirm", cmd_confirm, A("id", **num), yes)

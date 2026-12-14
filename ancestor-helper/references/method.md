@@ -4,7 +4,7 @@ These rules come from real research. Several were learned from the MIT-licensed 
 
 ## Order
 1. **Newest record first.** Death, then marriage, then birth. Later records name parents and birth places. Do not read hundreds of pages hoping for a birth.
-2. **Index before book.** An index gives volume and page, even when the book itself is offline. Then that page number makes a good request to the archive. But the index only shows the way: read the record itself and keep a picture before you believe it.
+2. **Index before book.** An index gives volume and page, even when the book itself is offline. Then that page number makes a good request to the archive. An index or transcription of a specific register entry is second-hand evidence; a catalog reference or copied tree is only a lead. Read the record itself and keep a picture when permitted.
 3. **Locate, then read.** Open two pages, work out how image number and entry number relate, jump there.
 4. **Search the whole family.** Baptisms, marriages and deaths of all children and siblings.
 5. **Duplicates.** Is the original unreadable or missing? Ask for a second copy, a bishop's or court copy, a microfilm, a civil register.
@@ -30,7 +30,7 @@ Make this list yourself **before the first search**, without being told: typing 
 Old-style and other calendars, double years, "about". Keep the original wording and say if you converted it.
 
 ## Is it the same person?
-Two independent matching details from different records: both parents, spouse, exact date, house, occupation. Copied family trees are **not** independent of each other. Watch for: cousins of the same name, remarried widows, step-parents, a child born after its mother's death, a mother under 15, events after death.
+Two independent matching details from different records: both parents, spouse, exact date, house, occupation. Copied family trees are **not** independent of each other. Watch for: cousins of the same name, remarried widows, step-parents, a child born after its mother's death, a mother under 15, events after death. Preserve conflicting claims in the research book; do not publish them as resolved. Distinguish exact dates from rough ages or estimated years.
 
 ## How good is a clue?
 Grade it before you follow it, and write down in one line each what speaks **for** and what speaks **against** it. Check the notes first: something known may already rule it out.
@@ -57,7 +57,7 @@ Pages missing in the middle are often elsewhere, not lost. Before you call a boo
 1. **One film, several books.** Open the list of items of every film; the title often names only one. Look at what comes before and after your book.
 2. **Read the notes on order:** "filmed out of order", "reverse order", "continued", "original". The missing years may be at the other end, in the next film, or in the second copy.
 3. **Search the catalogue again** by the church as author, by the old place name, the new one and the name in other languages. One spelling without a hit proves nothing.
-4. **Every copy separately:** original, bishop's copy, civil copy, index, another archive. Which years does each hold? Make a short table of years and mark the gaps.
+4. **Every copy separately:** original, bishop's copy, civil copy, index, another archive. Which years does each hold? Make a short table of years and mark the gaps. Save its stable archive volume or signature so two different books covering the same years are not merged.
 5. **Town and villages** are often separate parts with their own numbering, at the end of the year or in another volume.
 6. **Late entries:** look at the last pages of the year and of the volume. Births of earlier years, changes of religion and later recognised children were often added there. An image that will not load is not an empty one: try once more, else note it as not read.
 7. **Child of unmarried parents?** In many places it got the mother's surname and religion. Then search first name and date, any surname, and look for a later note in the margin.
@@ -73,3 +73,4 @@ Do not believe it and do not repeat it. Take what it lists as read, then ask:
 
 ## Dead ends
 Godparents and witnesses; neighbours; other denominations; military, work, school, guild and court papers; land and tax; newspapers, address and phone books, inhabitants' lists; passengers, naturalisation, refugees and resettlement; graves; family papers; asking the oldest relative. Where records were oral, destroyed or never kept: say so, and collect the family's own account.
+
