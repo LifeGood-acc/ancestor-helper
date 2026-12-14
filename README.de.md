@@ -3,7 +3,7 @@
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>Deutsch</b></p>
-<p align="center">Python 3.9+ · Nur Standardbibliothek · <a href="LICENSE">MIT-Lizenz</a> · Vorabversion</p>
+<p align="center">Python 3.9+ · Nur Standardbibliothek · <a href="LICENSES.de.md">MIT-Lizenz</a> · Vorabversion</p>
 
 # Ahnenhelfer
 
@@ -26,8 +26,8 @@ Hilf mir, meine Vorfahren zu finden.
 Nenne einen Namen und ein ungefähres Jahr oder einen Ort. Wähle **Standard**, um schnell zu starten, oder passe Suchumfang, Quellenfreigaben, Stärke der verfolgten Hinweise und deinen eigenen Aufwand an. Der Standardmodus erteilt keine zusätzlichen Archivfreigaben.
 
 - Zum Aktualisieren: `Aktualisiere den Ahnenhelfer: https://github.com/LifeGood-acc/ancestor-helper`
-- Das lokale Forschungsbuch benötigt Python ab Version 3.9. Siehe [Installationsanleitung](INSTALL.md).
-- Nur ein Chat ohne dauerhaft verfügbaren Dateizugriff? Kopiere die [Chat-Fassung](ancestor-helper/references/try-it.md) in ein neues Gespräch. Sie unterstützt die öffentliche Websuche, führt aber keine dauerhafte lokale Datenbank.
+- Das lokale Forschungsbuch benötigt Python ab Version 3.9. Siehe [Installationsanleitung](INSTALL.de.md).
+- Nur ein Chat ohne dauerhaft verfügbaren Dateizugriff? Kopiere die [Chat-Fassung](ancestor-helper/references/try-it.de.md) in ein neues Gespräch. Sie unterstützt die öffentliche Websuche, führt aber keine dauerhafte lokale Datenbank.
 
 ## So funktioniert die Forschung
 
@@ -92,13 +92,13 @@ Die Methode ist international; in der Praxis wurde sie bisher vorwiegend an euro
 
 | Pfad | Zweck |
 | --- | --- |
-| [`ancestor-helper/SKILL.md`](ancestor-helper/SKILL.md) | Anweisungen für die KI |
+| [Skill-Anweisungen](ancestor-helper/references/skill.de.md) | Deutsche Übersicht der Anweisungen für die KI; technisches Original verlinkt |
 | [`ancestor-helper/scripts/helper.py`](ancestor-helper/scripts/helper.py) | Lokales Forschungsbuch und Regelprüfung |
-| [`ancestor-helper/references/`](ancestor-helper/references) | Suchmethode, Quellen und Chat-Fassung |
+| [Referenzmaterial auf Deutsch](ancestor-helper/references/README.de.md) | Suchmethode, Quellen und Chat-Fassung |
 | [`tests/`](tests) | Automatisierte Offline-Tests mit erfundenen Testdaten |
 | [`docs/`](docs) | Dokumentationsgrafiken |
-| [`INSTALL.md`](INSTALL.md) | Installation und Updates |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Entwicklung und Beiträge (Englisch) |
+| [`INSTALL.de.md`](INSTALL.de.md) | Installation und Updates |
+| [`CONTRIBUTING.de.md`](CONTRIBUTING.de.md) | Entwicklung und Beiträge |
 
 ## Entwicklung
 
@@ -112,4 +112,4 @@ Das Projekt nutzt ausschließlich die Python-Standardbibliothek. Die Tests laufe
 
 Du hast ein Problem oder einen fehlenden Forschungsfall gefunden? Erstelle ein Issue mit einem kleinen **erfundenen** Beispiel und dem erwarteten Verhalten.
 
-[Installation](INSTALL.md) · [Forschungsmethode](ancestor-helper/references/method.md) · [Mitwirken](CONTRIBUTING.md) · [MIT-Lizenz](LICENSE)
+[Installation](INSTALL.de.md) · [Forschungsmethode](ancestor-helper/references/method.de.md) · [Mitwirken](CONTRIBUTING.de.md) · [MIT-Lizenz](LICENSES.de.md)
