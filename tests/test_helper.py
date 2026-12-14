@@ -1260,7 +1260,8 @@ class Version040(Base):
         done = self.run_("hypothesis-set", h, "--status", "proven", "--reason", "r", "--user-said-yes")
         self.assertEqual(done["status"], "proven")
         self.assertIn("against", done["message"])
-        hist = sqlite3.connect(os.path.join(self.dir, "research.db")).execute("SELECT count(*) FROM history WHERE tbl='hypothesis'").fetchone()[0]
+        with contextlib.closing(sqlite3.connect(os.path.join(self.dir, "research.db"))) as db:
+            hist = db.execute("SELECT count(*) FROM history WHERE tbl='hypothesis'").fetchone()[0]
         self.assertEqual(hist, 2)
 
     def test_living_hidden_in_hypotheses(self):
