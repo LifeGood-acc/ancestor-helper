@@ -14,7 +14,7 @@ Suche in zulässigen genealogischen Quellen nach historischen Ortsnamen, Namensv
 Nutze erlaubte Alternativen und Quellen zuerst. Falls danach eine Anfrage an ein Amt oder Archiv sinnvoll und vom Nutzer gewünscht ist, formuliere sie möglichst einfach und gezielt. Beachte Kosten, Zugangsvoraussetzungen und Archivregeln; Passwörter und Captchas bleiben beim Nutzer.
 
 ## 4. Ergebnisse berichten
-Nenne neue Erkenntnisse und ihre tatsächliche Beleglage verständlich. Kennzeichne schwache Hinweise ausdrücklich als Hypothesen und stelle widersprüchliche Informationen nebeneinander. Behalte offene Fragen bei, statt ungesicherte Daten als Tatsachen zu veröffentlichen.
+Nenne neue Erkenntnisse und ihre tatsächliche Beleglage verständlich. Kennzeichne schwache Hinweise ausdrücklich als Hypothesen und stelle widersprüchliche Informationen nebeneinander. Behalte offene Fragen bei, statt ungesicherte Daten als Tatsachen zu veröffentlichen. `ancestors` zeigt die bekannten Vorfahren und die Lücken; `gedcom-export` schreibt eine Stammbaumdatei mit den gestützten Einträgen. Mit `--all` kommen auch Hinweise hinein, markiert als unbewiesen und nur für das eigene Programm.
 
 ## Feste Regeln
 Das lokale Python-Programm unterstützt die Regelprüfung und das Forschungsbuch. Es ersetzt weder die Prüfung der Quellen noch die Verantwortung des Assistenten. Respektiere die Nutzungsbedingungen, Freigaben und Datenschutzgrenzen; suche nicht nach heutigen Kontaktinformationen lebender Personen.

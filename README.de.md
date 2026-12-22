@@ -49,8 +49,9 @@ Die KI recherchiert und interpretiert die Unterlagen. Das lokale Python-Skript s
 | Forschungsbuch | Personen, Beziehungen, Fragen, Quellen, ergebnislose Suchen und Hypothesen |
 | Belegbewertung | Originale, dokumentierte Registerindizes/Transkriptionen, kopierte Stammbäume und unklare Hinweise unterscheiden |
 | Veröffentlichungsprüfung | Unbelegte Angaben, klare zeitliche Widersprüche und unsichere Lesungen erkennen |
-| Vorhandene Stammbäume | GEDCOM-Vorschau und Import; verschiedene Personen getrennt halten |
-| Deine Daten | Lokales SQLite-Forschungsbuch, Backups, CSV-Export und HTML-Übersicht |
+| Vorhandene Stammbäume | GEDCOM-Vorschau und Import, auch mit Heiraten; verschiedene Personen getrennt halten |
+| Ahnenliste | Nummerierte Vorfahren einer Person: welche Verbindungen gestützt sind und wo der Stammbaum noch endet |
+| Deine Daten | Lokales SQLite-Forschungsbuch, Backups, CSV-Export, HTML-Übersicht und GEDCOM-Export für andere Stammbaumprogramme (nur gestützte Einträge oder alles mit markierten Hinweisen) |
 
 ## Belege und verantwortungsvolle Forschung
 
@@ -62,7 +63,7 @@ Die KI recherchiert und interpretiert die Unterlagen. Das lokale Python-Skript s
 | Familienerzählung | Festhalten, von wem sie stammt; vom Archivbeleg unterscheiden |
 | Widerspruch oder unsichere Beziehung | Im Forschungsbuch behalten; vor Veröffentlichung klären |
 
-Ein Eintrag zu einer Person belegt nicht automatisch alle ihre Angaben. Prüfe die konkrete Beziehung, das Datum oder den Ort vor der Veröffentlichung. Zeitprüfungen erkennen klare Widersprüche in eindeutig angegebenen Jahren, nicht sämtliche genealogischen Fehler.
+Ein Eintrag zu einer Person belegt nicht automatisch alle ihre Angaben. Prüfe die konkrete Beziehung, das Datum oder den Ort vor der Veröffentlichung. Zeitprüfungen erkennen klare Widersprüche in eindeutig angegebenen Jahren (zum Beispiel eine Mutter, die vor der Geburt starb), nicht sämtliche genealogischen Fehler.
 
 ### Was der Helfer darf und was nicht
 
