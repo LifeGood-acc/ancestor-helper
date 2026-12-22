@@ -113,4 +113,4 @@ The project uses only Python's standard library. The test suite runs without liv
 
 Found a problem or missing research scenario? Open an issue with a small **fictional** example and the expected behaviour.
 
-[Installation](INSTALL.md) · [Research methods](ancestor-helper/references/method.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Installation](INSTALL.md) · [Research methods](ancestor-helper/references/method.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY.md)

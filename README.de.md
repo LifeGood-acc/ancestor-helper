@@ -3,7 +3,7 @@
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>Deutsch</b></p>
-<p align="center">Python 3.9+ · Nur Standardbibliothek · <a href="LICENSES.de.md">MIT-Lizenz</a> · Vorabversion</p>
+<p align="center">Python 3.9+ · Nur Standardbibliothek · <a href="LICENSE">MIT-Lizenz</a> · Vorabversion</p>
 
 # Ahnenhelfer
 
@@ -113,4 +113,4 @@ Das Projekt nutzt ausschließlich die Python-Standardbibliothek. Die Tests laufe
 
 Du hast ein Problem oder einen fehlenden Forschungsfall gefunden? Erstelle ein Issue mit einem kleinen **erfundenen** Beispiel und dem erwarteten Verhalten.
 
-[Installation](INSTALL.de.md) · [Forschungsmethode](ancestor-helper/references/method.de.md) · [Mitwirken](CONTRIBUTING.de.md) · [MIT-Lizenz](LICENSES.de.md)
+[Installation](INSTALL.de.md) · [Forschungsmethode](ancestor-helper/references/method.de.md) · [Mitwirken](CONTRIBUTING.de.md) · [MIT-Lizenz](LICENSE) · [Fremde Projekte](THIRD-PARTY.de.md)
