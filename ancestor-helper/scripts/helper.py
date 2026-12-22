@@ -2048,6 +2048,8 @@ def cmd_ancestors(book, a):
             slots = {}
             for r in sorted(links, key=lambda r: (r["id"] not in sure, r["id"])):       # proven parents first
                 sex = 1 if is_woman(people[r["a"]]) else 0 if norm(people[r["a"]]["sex"]) in ("m", "male", "mann", "man", "männlich") else None
+                if sex is not None and sex in slots and slots[sex][1] is None and 1 - sex not in slots:
+                    slots[1 - sex] = slots.pop(sex)         # a parent without a recorded sex makes room
                 free = [s for s in ((0, 1) if sex is None else (sex,)) if s not in slots]
                 if free:
                     slots[free[0]] = (r, sex)

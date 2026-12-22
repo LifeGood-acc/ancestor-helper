@@ -1815,6 +1815,17 @@ class Version060(Base):
         self.assertEqual(r["generations"][0], dict(generation=1, known=1, possible=2))
         self.assertEqual(self.run_("ancestors", me, "--generations", 1)["total"], 2)
 
+    def test_parent_without_sex_makes_room(self):
+        for n, order in enumerate((("", "M"), ("M", ""), ("", "F"), ("F", ""), ("", ""), ("M", "F"), ("F", "M"))):
+            child = self.person(f"Kind{n}", birth="1850")
+            for i, sex in enumerate(order):
+                self.run_("relate", "parent", self.person(f"P{n}{i}", birth="1820", **({"sex": sex} if sex else {})), child, "--origin", "told by user")
+            r = self.run_("ancestors", child, "--generations", 1)
+            self.assertEqual((r["total"], r["gaps"], r["ancestors"][0].get("other_parents")), (3, [], None), order)
+            for sex, number in (("M", 2), ("F", 3)):
+                if sex in order:
+                    self.assertEqual({p["name"]: p["number"] for p in r["ancestors"]}[f"P{n}{order.index(sex)}"], number, order)
+
     def test_book_of_the_last_version(self):
         """A research book made by 0.5.1 has no surname and no marriage columns."""
         self.case()
