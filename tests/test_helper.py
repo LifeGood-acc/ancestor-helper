@@ -1723,6 +1723,16 @@ class Version060(Base):
         self.assertTrue(all(len(x) < 255 for x in lines))
         self.assertEqual("".join(x.split(" ", 2)[2] for x in lines).replace("@@", "@"), " ".join(text.split()))
 
+    def test_long_name_and_place_come_back_whole(self):
+        name, place = "Anna " + "Maria Josefa " * 20 + "Muster", ", ".join(f"Ort{i}@x" for i in range(60))
+        self.person(name, surname="Muster", birth="1850", birth_place=place)
+        r = self.run_("gedcom-export")
+        self.assertIn("2 CONC ", Path(r["file"]).read_text(encoding="utf-8"))
+        back = H.read_gedcom(r["file"])[0]["@I1@"]
+        self.assertEqual((back["name"], back["surname"], back["birth_place"]), (name, "Muster", place))
+        other = self.ged("0 HEAD\n0 @I1@ INDI\n1 NAME A /B/\n1 BIRT\n2 DATE 1850\n2 PLAC Neu\n3 CONC stadt, \n3 CONC Land\n3 CONT Kreis\n1 NOTE x\n2 CONC y\n1 SEX F\n")
+        self.assertEqual([H.read_gedcom(other)[0]["@I1@"][k] for k in ("birth_place", "sex")], ["Neustadt, Land Kreis", "F"])
+
     def test_export_and_import_again(self):
         self.run_("gedcom", self.ged(self.GED), "--save")
         self.assertEqual(self.code("gedcom-export"), "NOTHING_READY")

@@ -1866,11 +1866,16 @@ def read_gedcom(path):
         warn.append("BROKEN_LETTERS")
     need(text.lstrip("\ufeff\r\n ").startswith("0 HEAD"), "NOT_GEDCOM", "This is not a GEDCOM file.")
     people, fams, cur, kind, l1, names = {}, {}, None, None, None, 0
+    parts = []
     for line in re.split(r"\r\n|\n|\r", text):
         m = re.match(r"\s*(\d+) (?:(@[^@]+@) )?([A-Za-z0-9_]+)(?: (.*))?$", line)
-        if not m:
-            continue
-        lv, xref, tag, val = int(m[1]), m[2], m[3].upper(), unicodedata.normalize("NFC", (m[4] or "").strip()).replace("@@", "@")
+        if m and m[3].upper() in ("CONC", "CONT"):          # a long value goes on here
+            if parts:
+                parts[-1][3] += ("" if m[3].upper() == "CONC" else " ") + (m[4] or "")
+        elif m:
+            parts.append([int(m[1]), m[2], m[3].upper(), m[4] or ""])
+    for lv, xref, tag, val in parts:
+        val = unicodedata.normalize("NFC", val.strip()).replace("@@", "@")
         if lv == 0:
             cur, kind, l1 = xref, tag, None
             if tag == "INDI":
