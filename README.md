@@ -49,8 +49,9 @@ The AI assistant performs the research and interprets records; the local Python 
 | Research log | People, relationships, questions, source citations, negative searches and hypotheses |
 | Evidence review | Separate original records, documented indexes/transcriptions, copied trees and unclassified leads |
 | Publication check | Flags unsupported claims, chronological contradictions and uncertain readings |
-| Existing trees | GEDCOM preview and import; keeps different people separate |
-| Your data | Local SQLite research log, backups, CSV export and a local HTML overview |
+| Existing trees | GEDCOM preview and import, including marriages; keeps different people separate |
+| Ancestor list | Numbered ancestors of a person, showing which links are supported and where the tree still ends |
+| Your data | Local SQLite research log, backups, CSV export, a local HTML overview, and GEDCOM export for other tree programs (supported entries only, or everything with leads marked) |
 
 ## Evidence and responsible research
 
@@ -62,7 +63,7 @@ The AI assistant performs the research and interprets records; the local Python 
 | Family account | Record who provided it; distinguish it from archival evidence |
 | Contradiction or uncertain relationship | Keep it in the research log; resolve before publication |
 
-A record linked to a person is not automatically proof of every fact about that person. Confirm the actual relationship, date or place before sharing it. Chronological checks flag clear contradictions in recorded exact years, not all possible genealogical errors.
+A record linked to a person is not automatically proof of every fact about that person. Confirm the actual relationship, date or place before sharing it. Chronological checks flag clear contradictions in recorded exact years (for example a mother who died before the birth), not all possible genealogical errors.
 
 ### What the helper will and will not do
 

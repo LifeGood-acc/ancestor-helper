@@ -45,8 +45,8 @@ Then:
    **Understood** … **Unsure** … **Most useful missing piece** …
    Then start; the user corrects you if something is wrong. Wait only if you cannot tell whom they mean.
 5. Then save:
-   - `person-add --name … --origin "told by user" [--birth … --birth-place … --death …]`. Dates only as `1862`, `1862-03-05`, `abt 1862`, `bef 1862` or `1860-1865`. Convert other calendars and keep the original in brackets: `1905 (Meiji 38)`. Anything else counts as unknown.
-   - `relate parent A B --origin …` (A is the parent of B).
+   - `person-add --name … --origin "told by user" [--surname … --birth … --birth-place … --death …]`. Dates only as `1862`, `1862-03-05`, `abt 1862`, `bef 1862` or `1860-1865`. Convert other calendars and keep the original in brackets: `1905 (Meiji 38)`. Anything else counts as unknown.
+   - `relate parent A B --origin …` (A is the parent of B); `relate spouse A B --origin … [--date … --place …]` for a marriage. A `warning` in the answer means that something speaks against it: tell the user, check it before you build on it.
    - `question-add --person ID --text …`. Put the question on the known, dead person ("parents of Anna?"), never on a placeholder for someone unknown. Is the only known child alive (the user's mother)? One yes, then `release` her and ask about her parents.
    - Died, but recent or no dates: if the user said so, do not ask again; add `--deceased --user-said-yes`.
    - Tree file: `gedcom FILE`, show the numbers, then `gedcom FILE --save`.
@@ -59,7 +59,7 @@ Read `references/method.md` before the first search, `references/sources.md` bef
 
 0. `session` starts the search time. At `TIME_UP`, report.
 1. `done --question N`, `find …` and, if there are earlier notes, `notes FOLDER WORDS` (place in every spelling, film and file number, surname): what was searched already? Never repeat it. Also `books "PLACE"`: which books of this place are read, partly read or still missing? Do this **before you propose or open any book**. `notes` shows passages where all words stand together; its answer `with_all_words: 0` means only the nearest ones were found. Put words that belong together in quotes; `--any` widens the search. Two notes contradict each other? Open both; the detailed reading counts, not the to-do list.
-2. `family ID`: plan children and siblings along with the person. They often name the parents. Put a question on each one who is dead; leave out the others.
+2. `family ID`: plan children and siblings along with the person. They often name the parents. Put a question on each one who is dead; leave out the others. **As far back as possible?** `ancestors ID` numbers the known ancestors and lists the `gaps`, nearest first: that is where the next questions belong. `unproven` there is a lead, and so is everything above it.
    **Who died or was born in the last 100 years or so:** online archives rarely hold it. Read "People of the last 100 years" in `references/method.md` and follow that order.
 3. `source-list "PLACE COUNTRY"` (country in English; also shows worldwide sources). If little or nothing fits, **find new sources yourself** (`references/sources.md`).
 4. Show the plan in a few lines. **If useful sources are yellow, ask once, for all of them together:** "These archives neither allow nor forbid it. Shall I search there myself? They could block your access. Otherwise you get links." A yes: expert mode and `source-confirm` each (a new archive: `source-add … --user-said-yes` confirms it in the same step). **Has the user already said so ("search everywhere", "unclear archives too", "everything allowed")? That is the yes, also for yellow archives found later.** Say the risk in one sentence and start; never ask again. It does not cover red ones. Then, **for every single page** on an archive or collection site:
@@ -93,7 +93,7 @@ Not with `effort none`. Only for sources you may not search yourself. `handround
 
 ## 4. Report
 
-What was found (with link), what not, what is still unsure, the next step. Two or three sentences first, details after. `question-close N --answer …` when the user agrees (`question-reopen N --reason …` undoes it). Run `overview` (it also lists the books) after a round and tell the user where the file is; run `backup` at the end. If `status` shows a `reminder`, mention it once.
+What was found (with link), what not, what is still unsure, the next step. Two or three sentences first, details after. `question-close N --answer …` when the user agrees (`question-reopen N --reason …` undoes it). Run `overview` (it also lists the books) after a round and tell the user where the file is; run `backup` at the end. The user wants the result in their own tree program? `gedcom-export` writes a tree file with everything `publish-check` calls ready; `--all` adds the leads, each marked NOT PROVEN, for the user's own program only, never for an upload. If `status` shows a `reminder`, mention it once.
 
 **Before you send it, check your answer:**
 - Does it bring the user nearer to the answer to *their* question? What did I find out that they did not know?

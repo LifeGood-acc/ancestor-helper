@@ -11,7 +11,7 @@ The user gave you this repository and asked you to install or update it. Answer 
    - An older copy elsewhere, such as a plugin of the same name? Tell the user, do not delete it.
    - Never touch research folders (`research.db`, `evidence`, `backups`).
 5. **Test:** `python3 -I <skill folder>/ancestor-helper/scripts/helper.py --help` must print the commands. If the checkout includes tests, run `python3 -I -B tests/test_helper.py` from its root before removing the temporary checkout.
-6. **Tell the user** in two sentences: it is installed (version: `VERSION` in `helper.py`), and they can open a new chat and say "Help me find my ancestors."
+6. **Tell the user** in two sentences: it is installed (version: `helper.py --version`), and they can open a new chat and say "Help me find my ancestors."
 
 Do not start researching yet, and install nothing else.
 

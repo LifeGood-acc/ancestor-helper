@@ -1583,5 +1583,231 @@ class QualityRegression(Base):
         self.assertEqual({b["volume"]: b["state"] for b in books}, {"A-1": "read", "A-2": "open"})
 
 
+class Version060(Base):
+    GED = ("0 HEAD\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME Johann /von der Au/\n1 SEX M\n1 BIRT\n2 DATE 5 MAR 1822\n1 DEAT\n2 DATE 1890\n"
+           "0 @I2@ INDI\n1 NAME Eva /Kurz/\n1 SEX F\n1 BIRT\n2 DATE ABT 1825\n1 BURI\n2 DATE 9 MAY 1880\n"
+           "0 @I3@ INDI\n1 NAME Karl /von der Au/\n1 SEX M\n1 BIRT\n2 DATE 1 JAN 1850\n2 PLAC K@@stadt\n1 DEAT Y\n"
+           "0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 CHIL @I3@\n1 MARR\n2 DATE 1 JUN 1848\n2 PLAC Neustadt\n0 TRLR\n")
+
+    def person(self, name, origin="told by user", **k):
+        return self.run_("person-add", "--name", name, "--origin", origin, *[x for f, v in k.items() for x in ("--" + f.replace("_", "-"), v)], "--user-said-yes")["id"]
+
+    def ged(self, text, name="t.ged"):
+        path = os.path.join(self.t.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_short_year_range_is_not_dead_too_early(self):
+        for text, year in (("1925-35", 1935), ("1925/26", 1926), ("1905-12", 1912), ("1925-11", 1925), ("1862-03-05", 1862), ("1860-1865", 1865),
+                           ("JULIAN 5 MAR 1700", 1700), ("5 MAR 1862", 1862)):
+            self.assertEqual(H.year_max(text), year, text)
+        self.assertFalse(self.run_("person-add", "--name", "A", "--origin", "x", "--birth", "1925-35")["searchable"])
+
+    def test_exact_year_as_tree_files_write_it(self):
+        for text, year in (("5 MAR 1862", 1862), ("MAR 1862", 1862), ("5. März 1862", 1862), ("05.03.1862", 1862), ("@#DJULIAN@ 5 MAR 1700", 1700), ("1862-03-05", 1862),
+                           ("ABT 1862", None), ("BEF 1862", None), ("1862-65", None), ("aft 1862", None), ("1862?", None), (None, None)):
+            self.assertEqual(H.exact_year(text), year, text)
+        self.run_("gedcom", self.ged("0 HEAD\n0 @I1@ INDI\n1 NAME A /B/\n1 BIRT\n2 DATE 5 MAR 1862\n1 DEAT\n2 DATE 7 JAN 1850\n0 TRLR\n"), "--save")
+        self.assertIn("death year precedes birth year", self.run_("publish-check")["unsure"][0]["why"])
+
+    def test_mother_checks_and_warning_when_linking(self):
+        child = self.person("Kind", birth="1850")
+        for k, why in ((dict(birth="1841"), "younger than 12"), (dict(birth="1780", sex="F"), "older than 60"), (dict(birth="1820", death="1849", sex="F"), "mother died")):
+            r = self.run_("relate", "parent", self.person("P" + k["birth"], **k), child, "--origin", "told by user")
+            self.assertEqual(r["warning"], "CONTRADICTION")
+            self.assertTrue(any(why in x for x in r["against"]), r)
+        self.assertIn("this child now has more than two parents", r["against"])
+        ok = self.run_("relate", "parent", self.person("Vater", birth="1820", death="1849", sex="M"), self.person("Zweites", birth="1850"), "--origin", "told by user")
+        self.assertNotIn("warning", ok)
+
+    def test_undo_makes_no_circle(self):
+        a, b = self.person("A", birth="1800"), self.person("B", birth="1830")
+        rel = self.run_("relate", "parent", a, b, "--origin", "x")["id"]
+        self.run_("refute", "relation", rel, "--reason", "wrong")
+        other = self.run_("relate", "parent", b, a, "--origin", "x")["id"]
+        self.assertEqual(self.code("refute", "relation", rel, "--undo", "--reason", "r"), "CIRCLE")
+        self.run_("refute", "relation", other, "--reason", "wrong")
+        self.run_("refute", "relation", rel, "--undo", "--reason", "r")
+
+    def test_circle_in_tree_file(self):
+        body = "0 HEAD\n" + "".join(f"0 @I{i}@ INDI\n1 NAME P{i} /X/\n1 BIRT\n2 DATE 18{i}0\n" for i in (1, 2, 3))
+        body += "0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 @F2@ FAM\n1 HUSB @I2@\n1 CHIL @I3@\n"
+        self.assertEqual(self.run_("gedcom", self.ged(body))["warnings"], [])
+        bad = self.ged(body + "0 @F3@ FAM\n1 HUSB @I3@\n1 CHIL @I1@\n")
+        self.assertEqual(self.run_("gedcom", bad)["warnings"], ["CIRCLE"])
+        self.assertEqual(self.code("gedcom", bad, "--save"), "CIRCLE")
+
+    def test_answer_updates_living_check_of_parents(self):
+        child, parent = self.person("Kind", birth="1850?"), self.person("Mutter")
+        self.run_("relate", "parent", parent, child, "--origin", "told by user")
+        self.assertFalse(self.run_("family", parent)["person"]["maybe_living"])
+        self.run_("clarify-answer", f"person:{child}", "--field", "birth", "--value", "1980", "--user-said-yes")
+        self.assertTrue(self.run_("family", parent)["person"]["maybe_living"])
+
+    def test_find_with_umlauts_and_refuted(self):
+        p = self.person("Anna Müller", birth="1850")
+        for word in ("Muller", "Mueller", "müller"):
+            self.assertEqual(self.run_("find", word)["total"], 1, word)
+        self.person("Jan Novak", birth="1850")
+        self.assertEqual(self.run_("find", "Noe")["total"], 0)
+        self.assertEqual(self.run_("person-add", "--name", "Anna Mueller", "--origin", "x", "--birth", "1850")["warning"], "SAME_NAME")
+        self.run_("refute", "person", p, "--reason", "other family")
+        self.assertEqual([h.get("refuted") for h in self.run_("find", "Müller")["hits"]], ["other family", None])
+
+    def test_small_answers(self):
+        p = self.person("A", birth="1850")
+        self.assertEqual(self.code("question-add", "--person", p, "--text", "  "), "NO_TEXT")
+        q = self.run_("question-add", "--person", p, "--text", "parents?")["id"]
+        self.run_("question-close", q, "--answer", "yes")
+        self.assertTrue(self.run_("question-add", "--person", p, "--text", "parents?")["closed"])
+        self.dir = os.path.join(self.t.name, "none")
+        self.assertEqual(self.code("backups"), "NO_BOOK")
+
+    def test_robots_groups_of_the_same_robot_count_together(self):
+        old = H.fetch_text
+        try:
+            H.fetch_text = lambda url: "User-agent: *\nDisallow: /a\n\nUser-agent: Bad\nUser-agent: Worse\nDisallow: /\n\nUser-agent: *\nDisallow: /search\nAllow: /a/b\n"
+            self.assertEqual(H.robots_rules("https://x.example/"), dict(disallow=["/a", "/search"], allow=["/a/b"]))
+        finally:
+            H.fetch_text = old
+
+    def test_best_source_first(self):
+        for i in range(25):
+            self.run_("source-add", "--name", f"A{i}", "--url", f"https://a{i}.example/", "--place", "Germany")
+        best = self.run_("source-add", "--name", "City", "--url", "https://city.example/", "--place", "Zürich, Germany")["id"]
+        self.assertEqual(self.run_("source-list", "Zurich Germany")["sources"][0]["id"], best)
+
+    def test_overview_is_not_emptied_by_living(self):
+        old = self.person("Altvater", birth="1850")
+        q = self.run_("question-add", "--person", old, "--text", "Wer war Altvaters Vater")["id"]
+        self.run_("log", "--question", q, "--source", 1, "--result", "found", "--note", "ALTFUND")
+        for i in range(6):
+            p = self.run_("person-add", "--name", f"Neu{i}", "--origin", "x")["id"]
+            n = self.run_("question-add", "--person", p, "--text", f"GEHEIM{i}")["id"]
+            self.run_("log", "--question", n, "--source", 1, "--result", "found", "--note", "PRIVAT", "--place", "Dorf", "--years", f"190{i}", "--link", f"https://x.example/privat{i}")
+        page = Path(self.run_("overview")["file"]).read_text(encoding="utf-8")
+        self.assertIn("Wer war Altvaters Vater", page)
+        self.assertIn("ALTFUND", page)
+        for word in ("GEHEIM", "PRIVAT", "privat"):
+            self.assertNotIn(word, page)
+
+    def test_marriage_burial_and_surname_from_tree_file(self):
+        self.run_("gedcom", self.ged(self.GED), "--save")
+        r = self.run_("family", 1)["relations"]
+        self.assertIn(("1 JUN 1848", "Neustadt"), [(x.get("married"), x.get("married_place")) for x in r])
+        eva = self.run_("family", 2)["person"]
+        self.assertEqual((eva["death"], eva["note"]), ("9 MAY 1880", "Date of death is the burial date."))
+        self.run_("gedcom", self.ged("0 HEAD\n0 @I1@ INDI\n1 NAME\n2 GIVN Ida\n2 SURN Lang\n1 BIRT\n2 DATE 1850\n", "u.ged"), "--save", "--as-new")
+        self.assertEqual(self.run_("find", "Ida Lang")["total"], 1)
+
+    def test_relate_marriage(self):
+        a, b = self.person("A", birth="1820", death="1870"), self.person("B", birth="1825")
+        self.run_("relate", "spouse", a, b, "--origin", "told by user", "--date", "1848", "--place", "Neustadt")
+        self.assertEqual(self.run_("family", b)["relations"][0]["married"], "1848")
+        self.assertTrue(self.run_("publish-check")["relations_ready"])
+        r = self.run_("relate", "spouse", a, b, "--origin", "told by user", "--date", "1880")
+        self.assertEqual(r["against"], ["married after the year of death"])
+        self.assertFalse(self.run_("publish-check")["relations_ready"])
+        self.assertEqual(self.code("relate", "parent", a, b, "--origin", "x", "--date", "1848"), "BAD_VALUE")
+
+    def test_gedcom_date(self):
+        for text, want in (("1862", "1862"), ("1862-03-05", "5 MAR 1862"), ("1862-03", "MAR 1862"), ("1905-12", "(1905-12)"), ("abt 1862", "ABT 1862"), ("ca. 1862", "ABT 1862"),
+                           ("bef 1862-03-05", "BEF 5 MAR 1862"), ("1860-1865", "BET 1860 AND 1865"), ("1905 (Meiji 38)", "INT 1905 (Meiji 38)"), ("BET 1860 AND 1865", "BET 1860 AND 1865"),
+                           ("@#DJULIAN@ 5 MAR 1700", "@#DJULIAN@ 5 MAR 1700"), ("im Winter", "(im Winter)"), ("", None)):
+            self.assertEqual(H.ged_date(text), want, text)
+
+    def test_long_line_comes_back_whole(self):
+        text = "a@b c " * 120
+        lines = H.ged_line(1, "NOTE", text)
+        self.assertTrue(all(len(x) < 255 for x in lines))
+        self.assertEqual("".join(x.split(" ", 2)[2] for x in lines).replace("@@", "@"), " ".join(text.split()))
+
+    def test_export_and_import_again(self):
+        self.run_("gedcom", self.ged(self.GED), "--save")
+        self.assertEqual(self.code("gedcom-export"), "NOTHING_READY")
+        r = self.run_("gedcom-export", "--all")
+        self.assertEqual((r["persons"], r["families"], r["surname_guessed"]), (3, 1, 0))
+        text = Path(r["file"]).read_text(encoding="utf-8")
+        self.assertIn("1 NAME Johann /von der Au/", text)
+        self.assertEqual(text.count("NOT PROVEN"), 3)
+        a, b = H.read_gedcom(self.ged(self.GED)), H.read_gedcom(r["file"])
+        for k in ("name", "surname", "birth", "birth_place", "death", "sex", "deceased"):
+            self.assertEqual([p.get(k) for p in a[0].values()], [p.get(k) for p in b[0].values()], k)
+        self.assertEqual([(len(f["par"]), len(f["kids"]), f["married"], f["married_place"]) for f in b[1].values()], [(2, 1, "1 JUN 1848", "Neustadt")])
+
+    def test_export_only_ready_with_sources(self):
+        father, child, lead = self.person("Karl Alt", birth="1820", sex="M"), self.person("Anna Alt", birth="1850", sex="F"), self.person("Fremd Lead", origin="some tree", birth="1790")
+        self.run_("relate", "parent", father, child, "--origin", "told by user")
+        self.run_("relate", "parent", lead, father, "--origin", "some tree")
+        q, s = self.run_("question-add", "--person", child, "--text", "parents?")["id"], self.yellow()
+        self.run_("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/p/1", "--seen", "index", "--index-kind", "register")
+        r = self.run_("gedcom-export")
+        text = Path(r["file"]).read_text(encoding="utf-8")
+        self.assertEqual((r["persons"], r["left_out"], r["surname_guessed"]), (2, 1, 2))
+        self.assertNotIn("Lead", text)
+        self.assertNotIn("NOT PROVEN", text)
+        self.assertIn("2 PAGE https://archive.example/p/1\n2 QUAY 2\n2 NOTE Not read in the record itself: register", text)
+        self.assertIn(f"0 @F1@ FAM\n1 HUSB @I{father}@\n1 CHIL @I{child}@", text)
+        self.assertIn("parent link to Fremd Lead", Path(self.run_("gedcom-export", "--all")["file"]).read_text(encoding="utf-8"))
+
+    def test_export_hides_living_and_their_records(self):
+        mother = self.person("Clara Muster", birth="1900", death="1970", sex="F")
+        child = self.run_("person-add", "--name", "Geheim Muster", "--origin", "told by user", "--birth", "1960")["id"]
+        rel = self.run_("relate", "parent", mother, child, "--origin", "told by user")["id"]
+        self.run_("relate", "spouse", mother, child, "--origin", "x", "--date", "1999", "--place", "Privatort", ok=True)
+        q, s = self.run_("question-add", "--person", child, "--text", "parents?")["id"], self.yellow()
+        f = self.run_("log", "--question", q, "--source", s, "--result", "found", "--link", "https://archive.example/geheim", "--seen", "index", "--index-kind", "register")["id"]
+        self.run_("relation-proof", rel, "--search", f)
+        self.assertEqual(self.code("gedcom-export", "--with-living", "--user-said-yes"), "BAD_VALUE")
+        self.assertEqual(self.code("gedcom-export", "--all", "--with-living"), "ASK_USER")
+        for args in ((), ("--all",)):
+            text = Path(self.run_("gedcom-export", *args)["file"]).read_text(encoding="utf-8")
+            for word in ("Geheim", "geheim", "1960", "Privatort", "1999"):
+                self.assertNotIn(word, text)
+        self.assertIn("1 NAME Living\n1 RESN privacy", text)
+        files = self.run_("export")["files"]
+        for word in ("Geheim", "geheim", "Privatort"):
+            for path in files:
+                self.assertNotIn(word, Path(path).read_text(encoding="utf-8-sig"), path)
+        self.assertIn("Geheim", Path(self.run_("gedcom-export", "--all", "--with-living", "--user-said-yes")["file"]).read_text(encoding="utf-8"))
+
+    def test_csv_has_hypotheses(self):
+        q = self.case()
+        h = self.run_("hypothesis-add", "--question", q, "--text", "X is the father")["id"]
+        self.run_("hypothesis-evidence", h, "--side", "for", "--text", "same house")
+        names = {os.path.basename(f): Path(f).read_text(encoding="utf-8-sig") for f in self.run_("export")["files"]}
+        self.assertIn("X is the father", names["hypothesis.csv"])
+        self.assertIn("same house", names["evidence.csv"])
+
+    def test_ancestors_and_gaps(self):
+        me = self.run_("person-add", "--name", "Ich", "--origin", "told by user")["id"]
+        mother, grandfather, rival, lead = (self.person(n, birth=b, sex=s) for n, b, s in (("Mutter", "1900", "F"), ("Opa", "1870", "M"), ("Rivale", "1871", "M"), ("Uroma", "1840", "F")))
+        self.run_("relate", "parent", mother, me, "--origin", "told by user")
+        self.run_("relate", "parent", rival, mother, "--origin", "a tree")
+        self.run_("relate", "parent", grandfather, mother, "--origin", "told by user")
+        self.run_("relate", "parent", lead, grandfather, "--origin", "a tree")
+        q = self.run_("question-add", "--person", mother, "--text", "mother?")["id"]
+        r = self.run_("ancestors", me)
+        self.assertEqual([(p["number"], p["name"], p.get("link")) for p in r["ancestors"]],
+                         [(1, "Ich", None), (3, "Mutter", "supported"), (6, "Opa", "supported"), (13, "Uroma", "unproven")])
+        self.assertEqual(r["ancestors"][1]["other_parents"], [rival])
+        self.assertEqual([(g["name"], g["missing"]) for g in r["gaps"]], [("Ich", "father"), ("Mutter", "mother"), ("Opa", "father"), ("Uroma", "parents")])
+        self.assertEqual(r["gaps"][1]["questions"], [q])
+        self.assertEqual(r["generations"][0], dict(generation=1, known=1, possible=2))
+        self.assertEqual(self.run_("ancestors", me, "--generations", 1)["total"], 2)
+
+    def test_book_of_the_last_version(self):
+        """A research book made by 0.5.1 has no surname and no marriage columns."""
+        self.case()
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        db.executescript("ALTER TABLE person DROP COLUMN surname; ALTER TABLE relation DROP COLUMN married; ALTER TABLE relation DROP COLUMN married_place;"
+                         if sqlite3.sqlite_version_info >= (3, 35) else "")
+        db.close()
+        b = self.person("B", birth="1850")
+        self.run_("relate", "spouse", 1, b, "--origin", "told by user", "--date", "1870")
+        self.assertEqual(self.run_("family", b)["relations"][0]["married"], "1870")
+
+
 if __name__ == "__main__":
     unittest.main()

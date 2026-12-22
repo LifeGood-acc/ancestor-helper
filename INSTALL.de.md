@@ -13,6 +13,6 @@ Der Nutzer hat dir dieses Repository gegeben und dich um Installation oder Aktua
    - Eine ältere Kopie an anderer Stelle, etwa als gleichnamiges Plugin? Informiere den Nutzer und lösche sie nicht.
    - Forschungsordner (`research.db`, `evidence`, `backups`) niemals verändern.
 5. **Testen:** `python3 -I <Skill-Ordner>/ancestor-helper/scripts/helper.py --help` muss die Befehle ausgeben. Wenn die Tests im Checkout vorhanden sind, führe `python3 -I -B tests/test_helper.py` im Hauptordner aus, bevor du das temporäre Checkout entfernst.
-6. **Dem Nutzer in zwei Sätzen mitteilen:** Der Skill ist installiert (Version: `VERSION` in `helper.py`), und er kann einen neuen Chat öffnen und sagen: „Hilf mir, meine Vorfahren zu finden.“
+6. **Dem Nutzer in zwei Sätzen mitteilen:** Der Skill ist installiert (Version: `helper.py --version`), und er kann einen neuen Chat öffnen und sagen: „Hilf mir, meine Vorfahren zu finden.“
 
 Beginne noch nicht mit der Forschung und installiere nichts Weiteres.

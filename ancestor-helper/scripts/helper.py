@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -35,11 +35,11 @@ PRAGMA user_version=1;
 CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT NOT NULL, sex TEXT, birth TEXT, birth_place TEXT, death TEXT,
   death_place TEXT, deceased INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL, external_id TEXT, note TEXT,
-  released TEXT, latest_birth INTEGER, refuted TEXT, created TEXT NOT NULL);
+  released TEXT, latest_birth INTEGER, refuted TEXT, created TEXT NOT NULL, surname TEXT);
 CREATE UNIQUE INDEX person_ext ON person(origin, external_id) WHERE external_id IS NOT NULL;
 CREATE TABLE relation(id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN('parent','spouse')),
   a INTEGER NOT NULL REFERENCES person(id), b INTEGER NOT NULL REFERENCES person(id), origin TEXT NOT NULL,
-  refuted TEXT, UNIQUE(kind,a,b), CHECK(a<>b));
+  refuted TEXT, married TEXT, married_place TEXT, UNIQUE(kind,a,b), CHECK(a<>b));
 CREATE TABLE question(id INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES person(id), text TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','closed')), answer TEXT, created TEXT NOT NULL,
   UNIQUE(person,text));
@@ -78,6 +78,8 @@ EXTRA = ("""CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTE
   kind TEXT NOT NULL CHECK(kind IN('register','transcription','tree','unknown')))""")
 HYPO_STATES = ("open", "likely", "refuted", "proven")
 INDEX_KINDS = ("register", "transcription", "tree", "unknown")
+# Added in 0.6.0, also to older research books: (table, column).
+COLUMNS = (("book", "volume"), ("person", "surname"), ("relation", "married"), ("relation", "married_place"))
 READERS = ("self", "agent", "user")     # who read the record: the helper itself, a helper agent (subagent, worker), the user
 # Marks of an unsure reading or guess. Such text never goes into an online tree.
 UNSURE = re.compile(r"\[\?\]|\?|\b(unsicher|vermutlich|wahrscheinlich|unklar|fraglich|probably|possibly|perhaps|unclear|uncertain|unsure)\b", re.I)
@@ -137,7 +139,9 @@ DATE_WORDS = set("jan feb mar apr may jun jul aug sep oct nov dec january februa
                  "janvier février mars avril juin juillet août septembre octobre novembre décembre "
                  "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre "
                  "gennaio febbraio aprile maggio giugno luglio settembre ottobre dicembre "
-                 "januari februari maart mei augustus oktober".split())
+                 "januari februari maart mei augustus oktober julian gregorian".split())
+MONTHS = DATE_WORDS - set("abt about cal est int bef before bet between and to or ca c circa um noin rond vers b born geb bapt chr ad ce os from und bis "
+                          "julian gregorian".split())
 
 
 def year_max(text):
@@ -149,6 +153,8 @@ def year_max(text):
         return None
     if re.search(r"[<>+@]", text) or any(w not in DATE_WORDS for w in re.findall(r"[^\W\d_]+", text)):
         return None
+    # 1925-35 means up to 1935. 1905-12 may be a month or a year: the later one is the safe one.
+    text = re.sub(r"(?<!\d)([12]\d)(\d\d)(\s*[-/\u2013]\s*)(\d\d)(?![-\d])", lambda m: f"{m[1]}{m[2]} {m[1]}{m[4]}" if m[4] > m[2] else m[0], text)
     years = [int(y) for y in re.findall(r"(?<!\d)(1\d{3}|20\d{2})(?!\d)", text)]
     return max(years) if years else None
 
@@ -205,6 +211,16 @@ def plain(text):
     return unicodedata.normalize("NFC", re.sub("[\u0300-\u036f]", "", text))
 
 
+def loose(text):
+    """Like plain, and umlauts written out count as the same: Mueller = Müller = Muller."""
+    return re.sub("([aou])e", r"\1", plain(text))
+
+
+def col(r, name):
+    """A column added later; missing only in a write-protected older book."""
+    return r[name] if name in r.keys() else None
+
+
 def has_proof(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='proof'").fetchone())
 
@@ -234,9 +250,10 @@ class Book:
             if not there(db):
                 with contextlib.suppress(sqlite3.OperationalError):     # a write-protected book can still be read
                     db.execute(table)
-        if has_books(db) and "volume" not in {r[1] for r in db.execute("PRAGMA table_info(book)")}:
-            with contextlib.suppress(sqlite3.OperationalError):
-                db.execute("ALTER TABLE book ADD COLUMN volume TEXT")
+        for table, column in COLUMNS:
+            if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+                with contextlib.suppress(sqlite3.OperationalError):
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         for table in EXTRA:
             with contextlib.suppress(sqlite3.OperationalError):
                 db.execute(table)
@@ -389,30 +406,30 @@ def cmd_init(book, a):
 
 
 def add_person(db, name, origin, sex=None, birth=None, birth_place=None, death=None, death_place=None, deceased=False,
-               external_id=None, note=None):
+               external_id=None, note=None, surname=None):
     need((name or "").strip(), "NO_NAME", "A person needs a name (use '?' for unknown parts).")
     need((origin or "").strip(), "NO_ORIGIN", "Say where this information comes from.")
     if external_id:
         old = db.execute("SELECT id FROM person WHERE origin=? AND external_id=?", (origin, external_id)).fetchone()
         if old:
             return old["id"], False
-    cur = db.execute("INSERT INTO person(name,sex,birth,birth_place,death,death_place,deceased,origin,external_id,note,created)"
-                     " VALUES(?,?,?,?,?,?,?,?,?,?,?)", (name.strip(), sex, birth, birth_place, death, death_place, int(bool(deceased)),
-                                                        origin, external_id, short(note), now().isoformat()))
+    cur = db.execute("INSERT INTO person(name,sex,birth,birth_place,death,death_place,deceased,origin,external_id,note,created,surname)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (name.strip(), sex, birth, birth_place, death, death_place, int(bool(deceased)),
+                                                        origin, external_id, short(note), now().isoformat(), (surname or "").strip() or None))
     return cur.lastrowid, True
 
 
 def seen_person(p):
     """What may be shown of a person: no dates or places while they may be alive."""
-    return dict(id=p["id"], name=p["name"], maybe_living=may_be_living(p), **({} if off_limits(p) else {k: p[k] for k in ("birth", "birth_place", "death", "death_place", "note") if p[k]}))
+    return dict(id=p["id"], name=p["name"], maybe_living=may_be_living(p), **({"refuted": p["refuted"]} if p["refuted"] is not None else {}), **({} if off_limits(p) else {k: p[k] for k in ("birth", "birth_place", "death", "death_place", "note") if p[k]}))
 
 
 def cmd_person_add(book, a):
     if not may_be_living(dict(deceased=a.deceased, birth=a.birth, death=a.death)) and may_be_living(dict(deceased=0, birth=a.birth, death=None)):
         only_user(a, "This says the person has died.")
     with book.write() as db:
-        same = [seen_person(r) for r in db.execute("SELECT * FROM person") if norm(r["name"]) == norm(a.name)][:20]
-        pid, _ = add_person(db, a.name, a.origin, a.sex, a.birth, a.birth_place, a.death, a.death_place, a.deceased, None, a.note)
+        same = [seen_person(r) for r in db.execute("SELECT * FROM person") if loose(r["name"]) == loose(a.name)][:20]
+        pid, _ = add_person(db, a.name, a.origin, a.sex, a.birth, a.birth_place, a.death, a.death_place, a.deceased, None, a.note, a.surname)
         out = dict(id=pid, searchable=not may_be_living(row(db, "person", pid)))
     if same:
         out.update(warning="SAME_NAME", same_name=same, message="Same name is not the same person. Compare before linking.")
@@ -434,7 +451,7 @@ def cmd_release(book, a):
     return dict(id=a.id, released=True, message="Family history records only: birth, parents, marriage, old directories and newspapers. No present address, phone, work place, photos or social networks. Stays hidden in overview and export.")
 
 
-PERSON_FIELDS = ("name", "sex", "birth", "birth_place", "death", "death_place", "deceased", "note")
+PERSON_FIELDS = ("name", "surname", "sex", "birth", "birth_place", "death", "death_place", "deceased", "note")
 
 
 def cmd_person_set(book, a):
@@ -458,30 +475,45 @@ def cmd_person_set(book, a):
     return dict(id=a.id)
 
 
+def no_circle(db, parent, child):
+    seen, todo = set(), [parent]
+    while todo:
+        k = todo.pop()
+        need(k != child, "CIRCLE", "This would make a person their own ancestor.")
+        if k not in seen:
+            seen.add(k)
+            todo += [r["a"] for r in db.execute("SELECT a FROM relation WHERE kind='parent' AND b=? AND refuted IS NULL", (k,))]
+
+
 def cmd_relate(book, a):
+    need(a.kind == "spouse" or not (a.date or a.place), "BAD_VALUE", "--date and --place are for a marriage (relate spouse).")
     with book.write() as db:
         for p in (a.a, a.b):
             row(db, "person", p)
         x, y = (a.a, a.b) if a.kind == "parent" else sorted((a.a, a.b))
         need(x != y, "SAME_PERSON", "A person cannot be related to itself.")
         if a.kind == "parent":
-            seen, todo = set(), [x]
-            while todo:
-                k = todo.pop()
-                need(k != y, "CIRCLE", "This would make a person their own ancestor.")
-                if k not in seen:
-                    seen.add(k)
-                    todo += [r["a"] for r in db.execute("SELECT a FROM relation WHERE kind='parent' AND b=? AND refuted IS NULL", (k,))]
+            no_circle(db, x, y)
         cur = db.execute("INSERT OR IGNORE INTO relation(kind,a,b,origin) VALUES(?,?,?,?)", (a.kind, x, y, a.origin))
         old = db.execute("SELECT id FROM relation WHERE kind=? AND a=? AND b=? AND refuted IS NOT NULL", (a.kind, x, y)).fetchone()
         need(not old, "WAS_REFUTED", f"This relation was marked as wrong. Use: refute relation {old and old['id']} --undo --reason ...")
         infer(db)
         rid = db.execute("SELECT id FROM relation WHERE kind=? AND a=? AND b=?", (a.kind, x, y)).fetchone()["id"]
-    return dict(id=rid, new=bool(cur.rowcount))
+        for f, v in (("married", a.date), ("married_place", a.place)):
+            if v:
+                change(db, "relation", rid, f, short(v, f), "marriage: " + a.origin[:200])
+        pair = row(db, "person", x), row(db, "person", y)
+        against = parent_conflicts(*pair) if a.kind == "parent" else marriage_conflicts(row(db, "relation", rid), pair)
+        if a.kind == "parent" and db.execute("SELECT count(*) FROM relation r JOIN person p ON p.id=r.a WHERE r.kind='parent' AND r.b=? AND r.refuted IS NULL AND p.refuted IS NULL", (y,)).fetchone()[0] > 2:
+            against.append("this child now has more than two parents")
+    return dict(id=rid, new=bool(cur.rowcount), **(dict(warning="CONTRADICTION", against=against, message="Saved, but something speaks against it. Tell the user, and check before you build on it.") if against else {}))
 
 
 def cmd_refute(book, a):
     with book.write() as db:
+        r = row(db, a.table, a.id)
+        if a.undo and a.table == "relation" and r["kind"] == "parent" and r["refuted"] is not None:
+            no_circle(db, r["a"], r["b"])
         change(db, a.table, a.id, "refuted", None if a.undo else a.reason, a.reason)
         infer(db)
     return dict(id=a.id, message="Valid again." if a.undo else "Marked as wrong, nothing deleted.")
@@ -494,11 +526,12 @@ def cmd_question_reopen(book, a):
 
 
 def cmd_question_add(book, a):
+    need(a.text.strip(), "NO_TEXT", "What is the question?")
     with book.write() as db:
         row(db, "person", a.person)
         db.execute("INSERT OR IGNORE INTO question(person,text,created) VALUES(?,?,?)", (a.person, short(a.text.strip(), "text"), now().isoformat()))
-        q = db.execute("SELECT id FROM question WHERE person=? AND text=?", (a.person, a.text.strip())).fetchone()
-    return dict(id=q["id"])
+        q = db.execute("SELECT id,status FROM question WHERE person=? AND text=?", (a.person, a.text.strip())).fetchone()
+    return dict(id=q["id"], **({"closed": True, "message": "This question was answered before. Look at the answer; still open? question-reopen."} if q["status"] == "closed" else {}))
 
 
 def cmd_question_close(book, a):
@@ -563,20 +596,20 @@ def robots_rules(url):
         return {} if e.code in (404, 410) else None
     except Exception:
         return None
-    groups, agents, rules, open_group = {}, [], None, False
+    groups, agents, open_group = {}, [], False
     for line in text.lstrip("\ufeff").splitlines():
         k, _, v = line.split("#")[0].strip().partition(":")
         k, v = k.strip().lower(), v.strip()
         if k == "user-agent":
             if not open_group:
-                agents, rules, open_group = [], dict(disallow=[], allow=[]), True
+                agents, open_group = [], True
             agents.append(v.lower())
-            for ag in agents:
-                groups.setdefault(ag, rules)
-        elif k in ("disallow", "allow", "crawl-delay") and rules is not None:
+            groups.setdefault(v.lower(), dict(disallow=[], allow=[]))       # several groups for the same robot count together
+        elif k in ("disallow", "allow", "crawl-delay") and agents:
             open_group = False          # Crawl-delay is for crawlers that fetch whole sites, not a pause for reading pages one by one
             if k != "crawl-delay" and v:
-                rules[k].append(v)
+                for ag in dict.fromkeys(agents):
+                    groups[ag][k].append(v)
     g = next((g for ag, g in groups.items() if ag and ag != "*" and "ancestor-helper".startswith(ag)), None) or groups.get("*") or dict(disallow=[], allow=[])
     out = {k: v[:ROBOTS_MAX] if isinstance(v, list) else v for k, v in g.items()}
     if any(len(v) > ROBOTS_MAX for v in g.values() if isinstance(v, list)):
@@ -681,11 +714,13 @@ def cmd_source_revoke(book, a):
 
 
 def cmd_source_list(book, a):
+    words = set(plain(a.query).split())
+    hits = lambda r: len(words & set(plain(f"{r['name']} {r['place']} {r['url']}").split()))
     with book.read() as db:
+        rows = [r for r in db.execute("SELECT * FROM source ORDER BY id") if not words or "world" in norm(r["place"]).split() or hits(r)]
+        rows.sort(key=lambda r: (r["useful"] == "no", -hits(r)))      # best match first, so that the 20 shown are the right ones
         out = [dict(id=r["id"], name=r["name"], url=r["url"], light=r["light"], place=r["place"], years=r["years"], access=r["access"],
-                    confirmed=bool(r["confirmed"]), allowed_by_user=bool(r["light"] == "red" and r["confirmed"]), methods=r["methods"], useful=r["useful"], note=r["note"], recheck=stale(r))
-               for r in db.execute("SELECT * FROM source ORDER BY id")
-               if not a.query or "world" in norm(r["place"]).split() or any(w in norm(f"{r['name']} {r['place']} {r['url']}").split() for w in norm(a.query).split())]
+                    confirmed=bool(r["confirmed"]), allowed_by_user=bool(r["light"] == "red" and r["confirmed"]), methods=r["methods"], useful=r["useful"], note=r["note"], recheck=stale(r)) for r in rows]
     return dict(total=len(out), sources=out[:20])
 
 
@@ -934,15 +969,26 @@ def good_find(f):
 
 
 def exact_year(text):
-    """Use only unambiguous calendar years for contradiction checks, never approximate dates."""
-    if text and re.fullmatch(r"[1-9][0-9]{3}(?:-[0-9]{2}-[0-9]{2})?", text.strip()):
-        return int(text.strip()[:4])
-    return None
+    """Use only unambiguous calendar years for contradiction checks, never approximate dates. Also as tree files write them: 5 MAR 1862."""
+    text = re.sub(r"^(@#d(gregorian|julian)@|gregorian |julian )\s*", "", " ".join((text or "").split()).casefold())
+    if re.fullmatch(r"[1-9]\d{3}(-\d\d-\d\d)?", text):
+        return int(text[:4])
+    m = re.fullmatch(r"(?:\d{1,2}\.? )?([^\W\d_]+)\.? ([1-9]\d{3})", text)
+    if m and m[1] in MONTHS:
+        return int(m[2])
+    m = re.fullmatch(r"\d{1,2}[./]\s?\d{1,2}[./]\s?([1-9]\d{3})", text)
+    return int(m[1]) if m else None
+
+
+def is_woman(p):
+    return norm(p["sex"]) in ("f", "female", "w", "weiblich", "woman", "frau")
 
 
 def date_conflicts(p):
     b, d = exact_year(p["birth"]), exact_year(p["death"])
-    return ["death year precedes birth year"] if b is not None and d is not None and d < b else []
+    if b is None or d is None:
+        return []
+    return ["death year precedes birth year"] if d < b else ["lived more than 120 years"] if d - b > 120 else []
 
 
 def parent_conflicts(parent, child):
@@ -951,8 +997,25 @@ def parent_conflicts(parent, child):
     why = []
     if p is not None and c is not None and p >= c:
         why.append("parent was born in or after the child's birth year")
+    elif p is not None and c is not None and c - p < 12:
+        why.append("parent was younger than 12 at the child's birth")
+    elif p is not None and c is not None and c - p > 60 and is_woman(parent):
+        why.append("mother was older than 60 at the child's birth")
     if death is not None and c is not None and death + 1 < c:
         why.append("parent died more than one year before the child's birth")
+    elif death is not None and c is not None and death < c and is_woman(parent):
+        why.append("mother died before the child's birth year")
+    return why
+
+
+def marriage_conflicts(r, people):
+    year, why = exact_year(col(r, "married")), []
+    for p in people if year is not None else ():
+        b, d = exact_year(p["birth"]), exact_year(p["death"])
+        if b is not None and year - b < 12:
+            why.append("married before the age of 12")
+        if d is not None and d < year:
+            why.append("married after the year of death")
     return why
 
 
@@ -970,83 +1033,97 @@ def cmd_relation_proof(book, a):
     return dict(relation=a.id, search=a.search)
 
 
+def assess(db):
+    """Every person and relation that counts: ready for others to see, or unsure and why. Also the finds behind each person."""
+    people = db.execute("SELECT * FROM person WHERE refuted IS NULL ORDER BY id").fetchall()
+    by_q, by_id = {}, {}
+    for f in finds(db):
+        by_q.setdefault(f["question"], []).append(f)
+        by_id[f["id"]] = f
+    good_ids = {f["id"] for fs in by_q.values() for f in fs if good_find(f)}
+    qs = {}
+    for q in db.execute("SELECT id,person FROM question"):
+        qs.setdefault(q["person"], []).append(q["id"])
+    hyp = {}
+    for h in (db.execute("SELECT * FROM hypothesis") if has_table(db, "hypothesis") else []):
+        hyp.setdefault(h["question"], []).append(h)
+    against = {e["hypothesis"] for e in db.execute("SELECT hypothesis FROM evidence WHERE side='against'")} if has_table(db, "evidence") else set()
+    proof = {r["relation"]: r["search"] for r in db.execute("SELECT * FROM relproof")} if has_table(db, "relproof") else {}
+    all_people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
+    rels = db.execute("SELECT * FROM relation WHERE refuted IS NULL").fetchall()
+    hidden = {p["id"] for p in all_people.values() if off_limits(p) or may_be_living(p)}
+    by_person = {}
+    for r in rels:
+        by_person.setdefault(r["a"], []).append(r)
+        by_person.setdefault(r["b"], []).append(r)
+    conflicting = {}
+    rel_ok, rel_bad, supported = [], [], set()
+    for r in rels:
+        why = []
+        if r["id"] in proof and proof[r["id"]] not in good_ids:
+            why.append("the linked record does not provide publication-ready evidence")
+        elif r["id"] not in proof and not told_by_user(r["origin"]):
+            why.append("no record or explicitly user-provided relationship")
+        pa, pb = all_people[r["a"]], all_people[r["b"]]
+        if pa["refuted"] or pb["refuted"]:
+            why.append("a person in it was refuted")
+        if r["kind"] == "spouse":
+            why.extend(marriage_conflicts(r, (pa, pb)))
+            if unsure(col(r, "married")) or unsure(col(r, "married_place")):
+                why.append("unsure marriage date or place")
+        if r["kind"] == "parent":
+            chronology = parent_conflicts(pa, pb)
+            why.extend(chronology)
+            for pid in (r["a"], r["b"]):
+                if chronology:
+                    conflicting.setdefault(pid, []).extend(chronology)
+        if not why:
+            supported.add(r["id"])
+        if r["a"] in hidden or r["b"] in hidden:
+            why.append("a person in it may be alive")
+        (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"why": why} if why else {})))
+    ready, unsure_list, behind = [], [], {}
+    for p in people:
+        why = date_conflicts(p) + conflicting.get(p["id"], [])
+        if p["id"] in hidden:
+            why.append("may be alive: never into an online tree without the user")
+        marked = [f for f in TREE_FIELDS if unsure(p[f])]
+        if marked:
+            why.append("unsure in " + ", ".join(marked))
+        mine = by_person.get(p["id"], [])
+        support = [f for q in qs.get(p["id"], []) for f in by_q.get(q, [])] + [by_id[proof[r["id"]]] for r in mine if proof.get(r["id"]) in by_id]
+        behind[p["id"]] = support
+        about = set(qs.get(p["id"], [])) | {q for r in mine if r["kind"] == "parent" and r["a"] == p["id"] for q in qs.get(r["b"], [])}   # the child's questions are about this parent
+        if not any(good_find(f) for f in support) and not told_by_user(p["origin"]):
+            why.append("no publication-ready source or explicitly user-provided information")
+        if support and not any(good_find(f) for f in support) and {f["level"] for f in support} == {"agent"}:
+            why.append("read by a helper agent only, not checked yet")
+        if any("[?]" in (f["note"] or "") for f in support if not good_find(f)):
+            why.append("a reading is marked [?]")
+        for q in about:
+            for h in hyp.get(q, []):
+                if h["status"] in ("open", "likely"):
+                    why.append(f"hypothesis {h['id']} is not proven")
+                if h["id"] in against and h["status"] != "refuted":
+                    why.append(f"evidence against hypothesis {h['id']}")
+        hints = [f["id"] for f in support if good_find(f) and unsure(f["note"], note=True)]
+        second = bool(support) and not any(f["level"] in ("original", "family") for f in support if good_find(f))
+        entry = dict(id=p["id"], name="living" if off_limits(p) else p["name"], **({"check_notes": hints} if hints else {}), **({"second_hand": True} if second else {}))
+        (unsure_list if why else ready).append(dict(entry, why=sorted(set(why))) if why else entry)
+    unsure_ids = {p["id"] for p in unsure_list}
+    rel_bad.extend(dict(r, why=["one or both people are not publication-ready"]) for r in rel_ok if r["a"] in unsure_ids or r["b"] in unsure_ids)
+    rel_ok = [r for r in rel_ok if r["a"] not in unsure_ids and r["b"] not in unsure_ids]
+    return dict(ready=ready, unsure=unsure_list, rel_ok=rel_ok, rel_bad=rel_bad, supported=supported, support=behind)
+
+
 def cmd_publish_check(book, a):
     """Before anything goes into an online tree (MyHeritage, Ancestry, FamilySearch tree, WikiTree, Geni) or an upload: what is ready, what is unsure, and why."""
     with book.read() as db:
         if a.person:
             p0 = row(db, "person", a.person)
             need(not p0["refuted"], "REFUTED", "This person was marked as wrong.")
-        people = db.execute("SELECT * FROM person WHERE refuted IS NULL ORDER BY id").fetchall()
-        by_q, by_id = {}, {}
-        for f in finds(db):
-            by_q.setdefault(f["question"], []).append(f)
-            by_id[f["id"]] = f
-        good_ids = {f["id"] for fs in by_q.values() for f in fs if good_find(f)}
-        qs = {}
-        for q in db.execute("SELECT id,person FROM question"):
-            qs.setdefault(q["person"], []).append(q["id"])
-        hyp = {}
-        for h in (db.execute("SELECT * FROM hypothesis") if has_table(db, "hypothesis") else []):
-            hyp.setdefault(h["question"], []).append(h)
-        against = {e["hypothesis"] for e in db.execute("SELECT hypothesis FROM evidence WHERE side='against'")} if has_table(db, "evidence") else set()
-        proof = {r["relation"]: r["search"] for r in db.execute("SELECT * FROM relproof")} if has_table(db, "relproof") else {}
-        all_people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
-        rels = db.execute("SELECT * FROM relation WHERE refuted IS NULL").fetchall()
-        hidden = {p["id"] for p in all_people.values() if off_limits(p) or may_be_living(p)}
-        by_person = {}
-        for r in rels:
-            by_person.setdefault(r["a"], []).append(r)
-            by_person.setdefault(r["b"], []).append(r)
-        conflicting = {}
-        rel_ok, rel_bad = [], []
-        for r in rels:
-            why = []
-            if r["id"] in proof and proof[r["id"]] not in good_ids:
-                why.append("the linked record does not provide publication-ready evidence")
-            elif r["id"] not in proof and not told_by_user(r["origin"]):
-                why.append("no record or explicitly user-provided relationship")
-            pa, pb = all_people[r["a"]], all_people[r["b"]]
-            if pa["refuted"] or pb["refuted"]:
-                why.append("a person in it was refuted")
-            if r["kind"] == "parent":
-                chronology = parent_conflicts(pa, pb)
-                why.extend(chronology)
-                for pid in (r["a"], r["b"]):
-                    if chronology:
-                        conflicting.setdefault(pid, []).extend(chronology)
-            if r["a"] in hidden or r["b"] in hidden:
-                why.append("a person in it may be alive")
-            (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"why": why} if why else {})))
-        ready, unsure_list = [], []
-        for p in people:
-            why = date_conflicts(p) + conflicting.get(p["id"], [])
-            if p["id"] in hidden:
-                why.append("may be alive: never into an online tree without the user")
-            marked = [f for f in TREE_FIELDS if unsure(p[f])]
-            if marked:
-                why.append("unsure in " + ", ".join(marked))
-            mine = by_person.get(p["id"], [])
-            support = [f for q in qs.get(p["id"], []) for f in by_q.get(q, [])] + [by_id[proof[r["id"]]] for r in mine if proof.get(r["id"]) in by_id]
-            about = set(qs.get(p["id"], [])) | {q for r in mine if r["kind"] == "parent" and r["a"] == p["id"] for q in qs.get(r["b"], [])}   # the child's questions are about this parent
-            if not any(good_find(f) for f in support) and not told_by_user(p["origin"]):
-                why.append("no publication-ready source or explicitly user-provided information")
-            if support and not any(good_find(f) for f in support) and {f["level"] for f in support} == {"agent"}:
-                why.append("read by a helper agent only, not checked yet")
-            if any("[?]" in (f["note"] or "") for f in support if not good_find(f)):
-                why.append("a reading is marked [?]")
-            for q in about:
-                for h in hyp.get(q, []):
-                    if h["status"] in ("open", "likely"):
-                        why.append(f"hypothesis {h['id']} is not proven")
-                    if h["id"] in against and h["status"] != "refuted":
-                        why.append(f"evidence against hypothesis {h['id']}")
-            hints = [f["id"] for f in support if good_find(f) and unsure(f["note"], note=True)]
-            second = bool(support) and not any(f["level"] in ("original", "family") for f in support if good_find(f))
-            entry = dict(id=p["id"], name="living" if off_limits(p) else p["name"], **({"check_notes": hints} if hints else {}), **({"second_hand": True} if second else {}))
-            (unsure_list if why else ready).append(dict(entry, why=sorted(set(why))) if why else entry)
-    unsure_ids = {p["id"] for p in unsure_list}
-    rel_bad.extend(dict(r, why=["one or both people are not publication-ready"]) for r in rel_ok if r["a"] in unsure_ids or r["b"] in unsure_ids)
-    rel_ok = [r for r in rel_ok if r["a"] not in unsure_ids and r["b"] not in unsure_ids]
+        found = assess(db)
+    ready, unsure_list, rel_ok, rel_bad = (found[k] for k in ("ready", "unsure", "rel_ok", "rel_bad"))
     if a.person:
         ready = [p for p in ready if p["id"] == a.person]
         unsure_list = [p for p in unsure_list if p["id"] == a.person]
@@ -1125,8 +1202,9 @@ def cmd_clarify_answer(book, a):
             db.execute("INSERT OR REPLACE INTO reader(search,by,at) VALUES(?,'user',?)", (rid, now().isoformat()))
             return dict(key=a.key, note=reading, message="Saved as read by the user. Now 'confirm' it if the user agrees that it is a find.")
         if kind == "person":
-            need(a.field in TREE_FIELDS and a.value, "BAD_VALUE", f"--field one of {', '.join(TREE_FIELDS)} and --value.")
+            need(a.field in TREE_FIELDS and (a.value or "").strip(), "BAD_VALUE", f"--field one of {', '.join(TREE_FIELDS)} and --value.")
             change(db, "person", rid, a.field, a.value, "user: " + (a.reason or "clarified"))
+            infer(db)
             db.execute("DELETE FROM parked WHERE key=?", (a.key,))
             return dict(key=a.key, field=a.field, value=a.value)
         raise Refused("USE_HYPOTHESIS_SET", "A hypothesis is decided with hypothesis-set.", instead=f"hypothesis-set {rid} --status ... --reason ...")
@@ -1504,7 +1582,7 @@ def cmd_handround(book, a):
 
 
 def cmd_find(book, a):
-    words = need(norm(a.query).split(), "NO_QUERY", "What should I look for?")
+    words = need(plain(a.query).split(), "NO_QUERY", "What should I look for?")
     out = []
     with book.read() as db:
         hidden = hidden_questions(db)
@@ -1518,8 +1596,9 @@ def cmd_find(book, a):
             for r in db.execute(sql):
                 if t == "question" and r["id"] in hidden or t in ("search", "hypothesis", "evidence") and r["question"] in hidden:
                     continue
-                text = norm(" ".join(str(r[c] or "") for c in cols))
-                if all(w in text for w in words):
+                text = " ".join(str(r[c] or "") for c in cols)
+                text, wide = plain(text), loose(text)
+                if all(w in text or len(loose(w)) > 3 and loose(w) in wide for w in words):
                     out.append(dict(seen_person(r), type=t) if t == "person" else dict(type=t, id=r["id"], **{c: r[c] for c in cols if r[c]}))
     return dict(total=len(out), hits=out[:20])
 
@@ -1602,11 +1681,15 @@ def near_words(words, text):
     return best, at
 
 
+def open_questions(db):
+    return [dict(id=r["id"], text=r["text"], person=r["name"], searches=r["n"], maybe_living=may_be_living(r)) for r in db.execute(
+        "SELECT q.id,q.text,p.name,p.birth,p.death,p.deceased,p.latest_birth,(SELECT count(*) FROM search s WHERE s.question=q.id) n FROM question q JOIN person p ON p.id=q.person WHERE q.status='open' ORDER BY q.id DESC")]
+
+
 def cmd_status(book, a):
     with book.read() as db:
         count = lambda sql: db.execute(sql).fetchone()[0]
-        qs = [dict(id=r["id"], text=r["text"], person=r["name"], searches=r["n"], maybe_living=may_be_living(r)) for r in db.execute(
-            "SELECT q.id,q.text,p.name,p.birth,p.death,p.deceased,p.latest_birth,(SELECT count(*) FROM search s WHERE s.question=q.id) n FROM question q JOIN person p ON p.id=q.person WHERE q.status='open' ORDER BY q.id DESC")]
+        qs = open_questions(db)
         out = dict(version=VERSION, persons=count("SELECT count(*) FROM person WHERE refuted IS NULL"), open_questions=len(qs), questions=qs[:5],
                    searches=count("SELECT count(*) FROM search"), confirmed=count("SELECT count(*) FROM search WHERE confirmed IS NOT NULL AND refuted IS NULL"),
                    leads=count("SELECT count(*) FROM search WHERE result='found' AND confirmed IS NULL AND refuted IS NULL"), sources=count("SELECT count(*) FROM source"),
@@ -1630,15 +1713,17 @@ def cmd_overview(book, a):
     s = cmd_status(book, a)
     e = lambda x: html.escape(str(x or ""))
     with book.read() as db:
-        last = db.execute("SELECT s.*,q.text,o.name,p.birth,p.death,p.deceased,p.latest_birth FROM search s JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person JOIN source o ON o.id=s.source WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id DESC LIMIT 5").fetchall()
-        books = book_rows(db)
+        last = db.execute("SELECT s.*,q.text,o.name,p.birth,p.death,p.deceased,p.latest_birth FROM search s JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person JOIN source o ON o.id=s.source WHERE s.result='found' AND s.refuted IS NULL ORDER BY s.id DESC").fetchall()
+        questions = [q for q in open_questions(db) if not q["maybe_living"]][:5]
+        private = {x["id"] for x in db.execute("SELECT s.id,p.birth,p.death,p.deceased,p.latest_birth FROM search s JOIN question q ON q.id=s.question JOIN person p ON p.id=q.person") if may_be_living(x)}
+        books = [dict(b, link=None, missing=None) if b["search"] in private else b for b in book_rows(db)]
         level = {f["id"]: f["level"] for f in finds(db)}
-    last = [f for f in last if not may_be_living(f)]
+    last = [f for f in last if not may_be_living(f)][:5]
     how = {"original": "&#128247;", "read": "&#128214;", "index": "&#128209;", "family": "&#127968;", "agent": "&#129302;"}      # camera, book, index cards, house
     sign = {"read": "&#10003;", "partly": "&#9680;", "open": "&#9675;", "blocked": "&#9888;", "offline": "&#10005;"}
     bo = "".join(f"<tr><td>{sign[b['state']]}<td>{e(b['place'])}<td>{e(b['faith'])}<td>{e(b['record'])}{' · ' + e(b['volume']) if b['volume'] else ''}<td>" + (f"<a href=\"{e(b['link'])}\">{e(b['years'] or '?')}</a>" if b["link"] else e(b["years"])) + f"<td><small>{e(b['missing'])}</small></tr>" for b in books)
     bo = f"<h2>&#128214; {sum(b['state'] == 'read' for b in books)} {sign['read']} &nbsp; {sum(b['state'] == 'partly' for b in books)} {sign['partly']} &nbsp; {sum(b['state'] == 'open' for b in books)} {sign['open']} &nbsp; {sum(b['state'] in ('blocked', 'offline') for b in books)} {sign['offline']}</h2><table>{bo}</table>" if books else ""
-    li = "".join(f"<li>{e(q['text'])} <small>({e(q['person'])}, {q['searches']}&times;)</small></li>" for q in s["questions"] if not q["maybe_living"]) or "<li>&ndash;</li>"
+    li = "".join(f"<li>{e(q['text'])} <small>({e(q['person'])}, {q['searches']}&times;)</small></li>" for q in questions) or "<li>&ndash;</li>"
     fi = "".join(f"<li>{'&#10003;' if f['confirmed'] else '?'} {how.get(level[f['id']], '?')} {e(f['text'])}: {e(f['note'])} " + (f"<a href=\"{e(f['link'])}\">{e(f['name'])}</a>" if f["link"] else e(f["name"])) + "</li>" for f in last) or "<li>&ndash;</li>"
     page = f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ancestor Helper</title>
 <style>body{{font:17px system-ui;max-width:44rem;margin:2rem auto;padding:0 1rem;color-scheme:light dark}}table{{border-collapse:collapse}}td{{padding:.2rem .8rem .2rem 0;vertical-align:top}}</style>
@@ -1658,8 +1743,10 @@ def cmd_export(book, a):
         living = set() if a.with_living else {r["id"] for r in db.execute("SELECT * FROM person") if may_be_living(r)}
         hidden_q = {r["id"] for r in db.execute("SELECT id,person FROM question") if r["person"] in living}
         hidden_s = {r["id"] for r in db.execute("SELECT id,question FROM search") if r["question"] in hidden_q}
+        hidden_r = {r["id"] for r in db.execute("SELECT id,a,b FROM relation") if r["a"] in living or r["b"] in living}
+        hidden_b = {r["id"] for r in db.execute("SELECT id,search FROM book") if r["search"] in hidden_s} if has_books(db) else set()
         hidden_h = {r["id"] for r in db.execute("SELECT id,question FROM hypothesis") if r["question"] in hidden_q} if has_table(db, "hypothesis") else set()
-        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()) + tuple(x for x in ("reader", "relproof", "index_kind") if has_table(db, x)):
+        for t in ("person", "relation", "question", "source", "search", "history") + (("book",) if has_books(db) else ()) + (("proof",) if has_proof(db) else ()) + tuple(x for x in ("reader", "relproof", "index_kind", "hypothesis", "evidence", "howto") if has_table(db, x)):
             rows = db.execute(f"SELECT * FROM {t}")
             path = book.sub("export", t + ".csv")
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -1670,12 +1757,16 @@ def cmd_export(book, a):
                     r = dict(r)
                     if t == "person" and r["id"] in living:
                         r = {k: v if k in ("id", "created") else "living" if k == "name" else None for k, v in r.items()}
+                    if t == "relation" and r["id"] in hidden_r:
+                        r.update(married=None, married_place=None)
+                    if t == "hypothesis" and r["id"] in hidden_h or t == "evidence" and (r["hypothesis"] in hidden_h or r["search"] in hidden_s):
+                        continue
                     if t == "question" and r["id"] in hidden_q or t == "search" and r["question"] in hidden_q:
                         continue
                     if t in ("book", "reader", "relproof", "index_kind") and r["search"] in hidden_s or t == "proof" and r["id"] in hidden_s:
                         continue
                     if t == "history" and (r["tbl"] == "person" and r["row"] in living or r["tbl"] == "question" and r["row"] in hidden_q or r["tbl"] in ("search", "proof") and r["row"] in hidden_s
-                                            or r["tbl"] == "hypothesis" and r["row"] in hidden_h):
+                                            or r["tbl"] == "hypothesis" and r["row"] in hidden_h or r["tbl"] == "relation" and r["row"] in hidden_r or r["tbl"] == "book" and r["row"] in hidden_b):
                         continue
                     w.writerow(["'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v else v for v in r.values()])
             files.append(path)
@@ -1706,6 +1797,7 @@ def cmd_backup(book, a):
 
 
 def cmd_backups(book, a):
+    need(os.path.isdir(book.sub("backups")), "NO_BOOK", "No research book here yet. Run init first.")
     return dict(backups=sorted((f for f in os.listdir(book.sub("backups")) if f.endswith(".db")), reverse=True)[:30])
 
 
@@ -1760,51 +1852,90 @@ def read_gedcom(path):
     if "\ufffd" in text:
         warn.append("BROKEN_LETTERS")
     need(text.lstrip("\ufeff\r\n ").startswith("0 HEAD"), "NOT_GEDCOM", "This is not a GEDCOM file.")
-    people, fams, cur, kind, l1 = {}, {}, None, None, None
+    people, fams, cur, kind, l1, names = {}, {}, None, None, None, 0
     for line in re.split(r"\r\n|\n|\r", text):
         m = re.match(r"\s*(\d+) (?:(@[^@]+@) )?([A-Za-z0-9_]+)(?: (.*))?$", line)
         if not m:
             continue
-        lv, xref, tag, val = int(m[1]), m[2], m[3].upper(), unicodedata.normalize("NFC", (m[4] or "").strip())
+        lv, xref, tag, val = int(m[1]), m[2], m[3].upper(), unicodedata.normalize("NFC", (m[4] or "").strip()).replace("@@", "@")
         if lv == 0:
             cur, kind, l1 = xref, tag, None
             if tag == "INDI":
-                people[cur] = {}
+                people[cur], names = {}, 0
             elif tag == "FAM":
-                fams[cur] = dict(par=[], kids=[])
+                fams[cur] = dict(par=[], kids=[], married=None, married_place=None)
         elif kind == "INDI":
             p = people[cur]
             if lv == 1:
                 l1 = tag
-                if tag == "NAME" and "name" not in p:
-                    p["name"] = " ".join(val.replace("/", " ").split())
+                if tag == "NAME":
+                    names += 1
+                    if "name" not in p and val.replace("/", " ").strip():
+                        p["name"] = " ".join(val.replace("/", " ").split())
+                        m = re.search(r"/([^/]+)/", val)
+                        p["surname"] = m and " ".join(m[1].split()) or None
                 elif tag == "SEX":
                     p["sex"] = val
                 elif tag in ("DEAT", "BURI", "CREM") and val.upper() == "Y":
                     p["dead"] = True
                 elif tag == "RESN" and re.search("privacy|confidential", val, re.I):
                     p["private"] = True
+            elif lv == 2 and l1 == "NAME" and names == 1 and tag in ("GIVN", "SURN") and val:
+                p.setdefault(tag, val)
             elif lv == 2 and tag in ("DATE", "PLAC") and val:
                 part = {"BIRT": "birth", "CHR": "chr", "BAPM": "chr", "DEAT": "death", "BURI": "buri", "CREM": "buri"}.get(l1)
                 if part:
                     p.setdefault(part + ("" if tag == "DATE" else "_place"), val)
+        elif kind == "FAM" and lv == 2 and l1 == "MARR" and tag in ("DATE", "PLAC") and val:
+            k = "married" if tag == "DATE" else "married_place"
+            fams[cur][k] = fams[cur][k] or val
         elif kind == "FAM" and lv == 1:
+            l1 = tag
             if tag in ("HUSB", "WIFE"):
                 fams[cur]["par"].append(val)
             elif tag == "CHIL":
                 fams[cur]["kids"].append(val)
     for p in people.values():
+        given, last = p.pop("GIVN", None), p.pop("SURN", None)
+        if "name" not in p and (given or last):         # some programs write only the parts
+            p["name"] = " ".join(x for x in (given, last) if x)
+        p["surname"] = p.get("surname") or (last if last and last in p.get("name", "") else None)
+        notes = []
         dead = p.get("dead") or any(k in p for k in ("death", "death_place", "buri", "buri_place"))
         if "birth" not in p and "chr" in p:
-            p["birth"], p["note"] = p["chr"], "Date of birth is the christening date."
+            p["birth"] = p["chr"]
+            notes.append("Date of birth is the christening date.")
         p.setdefault("birth_place", p.get("chr_place"))
         if "death" not in p and "buri" in p:
             p["death"] = p["buri"]
+            notes.append("Date of death is the burial date.")
+        if notes:
+            p["note"] = " ".join(notes)
         born = year_max(p.get("birth"))
         recent = p.get("birth") and (born is None or born > today().year - LIVING_YEARS)
         p["deceased"] = bool(dead and not recent)       # recent birth: a death year decides, or the user
         p["living"] = bool(p.get("private")) or may_be_living(dict(deceased=p["deceased"], birth=p.get("birth"), death=p.get("death")))
+    if has_circle({(x, k) for f in fams.values() for x in f["par"] for k in f["kids"] if x != k and x in people and k in people}):
+        warn.append("CIRCLE")
     return people, fams, warn
+
+
+def has_circle(links):
+    """Take away people without parents again and again: whoever stays is their own ancestor."""
+    kids, count = {}, {}
+    for x, k in links:
+        kids.setdefault(x, []).append(k)
+        count[k] = count.get(k, 0) + 1
+        count.setdefault(x, 0)
+    free = [x for x, n in count.items() if not n]
+    left = len(count)
+    while free:
+        left -= 1
+        for k in kids.get(free.pop(), ()):
+            count[k] -= 1
+            if not count[k]:
+                free.append(k)
+    return left > 0
 
 
 def same_tree(db, name, people):
@@ -1827,6 +1958,7 @@ def cmd_gedcom(book, a):
     out = dict(persons=len(people), families=len(fams), maybe_living=sum(p["living"] for p in people.values()), warnings=warn)
     if not a.save:
         return dict(out, message="Preview only. Nothing saved. Add --save after the user agreed.")
+    need("CIRCLE" not in warn, "CIRCLE", "In this tree file somebody is their own ancestor. Correct it in the tree program, then export again.")
     need(not warn, "BROKEN_LETTERS", "Some letters cannot be read. Export the tree again as UTF-8.")
     ids, new = {}, 0
     with book.write() as db:
@@ -1840,14 +1972,19 @@ def cmd_gedcom(book, a):
         need(not other or a.as_new, "TREE_EXISTS", "Another tree file was saved before. Saving this one adds all its people again as separate persons. Ask the user, then use --as-new.")
         for x, p in people.items():
             keep = {} if p["living"] else {k: p.get(k) for k in ("birth", "birth_place", "death", "death_place", "note")}
-            ids[x], fresh = add_person(db, p.get("name") or "?", origin, p.get("sex"), deceased=p["deceased"] and not p["living"], external_id=x, **keep)
+            ids[x], fresh = add_person(db, p.get("name") or "?", origin, p.get("sex"), deceased=p["deceased"] and not p["living"], external_id=x, surname=p.get("surname"), **keep)
             new += fresh
+            if not fresh and p.get("surname"):          # saved by a version that did not keep it
+                db.execute("UPDATE person SET surname=? WHERE id=? AND surname IS NULL", (p["surname"], ids[x]))
         for f in fams.values():
             par = [ids[x] for x in f["par"] if x in ids]
             rel = [("parent", x, ids[k]) for k in f["kids"] if k in ids for x in par if x != ids[k]]
             if len(par) == 2 and par[0] != par[1]:
                 rel.append(("spouse", *sorted(par)))
             db.executemany("INSERT OR IGNORE INTO relation(kind,a,b,origin) VALUES(?,?,?,?)", [(*y, origin) for y in rel])
+            if rel and rel[-1][0] == "spouse" and not any(people[x]["living"] for x in f["par"] if x in people):
+                db.execute("UPDATE relation SET married=coalesce(married,?), married_place=coalesce(married_place,?) WHERE kind='spouse' AND a=? AND b=?",
+                           (f["married"], f["married_place"], *rel[-1][1:]))
         infer(db)
     return dict(out, new=new)
 
@@ -1863,8 +2000,205 @@ def cmd_family(book, a):
         sib = sorted({k for x in par for k in get("SELECT b FROM relation WHERE kind='parent' AND a=? AND refuted IS NULL", x)} - {a.id})
         def show(i):
             return seen_person(row(db, "person", i))
-        rel = [dict(r) for r in db.execute("SELECT id,kind,a,b FROM relation WHERE ? IN(a,b) AND refuted IS NULL", (a.id,))][:20]
+        rel = []
+        for r in db.execute("SELECT * FROM relation WHERE ? IN(a,b) AND refuted IS NULL", (a.id,)).fetchall()[:20]:
+            hide = any(off_limits(row(db, "person", r[k])) for k in "ab")
+            rel.append(dict({k: r[k] for k in ("id", "kind", "a", "b")}, **({} if hide else {k: col(r, k) for k in ("married", "married_place") if col(r, k)})))
         return dict(relations=rel, person=show(a.id), parents=[show(i) for i in par], partners=[show(i) for i in sp], children=[show(i) for i in kids][:20], siblings=[show(i) for i in sib][:20])
+
+
+def cmd_ancestors(book, a):
+    """The known ancestors of one person, numbered (father 2n, mother 2n+1), and where the tree still ends."""
+    need(1 <= a.generations <= 20, "BAD_VALUE", "generations: 1 to 20")
+    with book.read() as db:
+        row(db, "person", a.id)
+        found = assess(db)
+        sure = found["supported"]
+        people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
+        up = {}
+        for r in db.execute("SELECT * FROM relation WHERE kind='parent' AND refuted IS NULL ORDER BY id"):
+            if people[r["a"]]["refuted"] is None:
+                up.setdefault(r["b"], []).append(r)
+        asked = {}
+        for q in db.execute("SELECT id,person FROM question WHERE status='open' ORDER BY id"):
+            asked.setdefault(q["person"], []).append(q["id"])
+    tree, gaps, counts, level, told = [], [], [], [(1, a.id, None)], set()
+    for g in range(a.generations + 1):
+        after = []
+        for n, pid, rel in level:
+            p, links = people[pid], up.get(pid, [])
+            entry = dict(number=n, generation=g, **seen_person(p))
+            if rel is not None:
+                entry["link"] = "supported" if rel in sure else "unproven"
+            slots = {}
+            for r in sorted(links, key=lambda r: (r["id"] not in sure, r["id"])):       # proven parents first
+                sex = 1 if is_woman(people[r["a"]]) else 0 if norm(people[r["a"]]["sex"]) in ("m", "male", "mann", "man", "männlich") else None
+                free = [s for s in ((0, 1) if sex is None else (sex,)) if s not in slots]
+                if free:
+                    slots[free[0]] = (r, sex)
+                else:
+                    entry.setdefault("other_parents", []).append(r["a"])       # rival candidates, step-parents
+            if any(s[1] is None for s in slots.values()):
+                entry["parents_sex_unknown"] = True         # then father and mother may be the wrong way round
+            tree.append(entry)
+            if len(slots) < 2 and g < a.generations and pid not in told:
+                told.add(pid)
+                lacks = "parents" if not slots else "one parent" if entry.get("parents_sex_unknown") else "mother" if 0 in slots else "father"
+                gaps.append(dict(id=pid, number=n, name=p["name"], missing=lacks, **({"questions": asked[pid]} if pid in asked else {}), **({"maybe_living": True} if may_be_living(p) else {})))
+            after += [(2 * n + s, r["a"], r["id"]) for s, (r, _) in sorted(slots.items())]
+        if g:
+            counts.append(dict(generation=g, known=len(level), possible=2 ** g))
+        level = after[:LIST_MAX]
+        if not level:
+            break
+    return dict(generations=counts, total=len(tree), ancestors=tree[:LIST_MAX], gaps=gaps[:50], total_gaps=len(gaps), **({"truncated": True} if len(tree) > LIST_MAX else {}),
+                message="gaps: where the tree ends, nearest first. Put the next question on a dead person there. link 'unproven': a lead, also everything above it.")
+
+
+GED_MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
+GED_DATE = rf"(?:(?:\d{{1,2}} )?(?:{'|'.join(GED_MONTHS)}) )?\d{{3,4}}(?:/\d\d)?"
+GED_WORDS = {"ABOUT": "ABT", "CA": "ABT", "CA.": "ABT", "BEFORE": "BEF", "AFTER": "AFT"}
+
+
+def ged_date(text):
+    """A date in the words of GEDCOM 5.5.1. What does not fit is kept as it is written, in brackets."""
+    text = " ".join((text or "").split())
+
+    def one(x):
+        m = re.fullmatch(r"(\d{4})-(\d\d)(?:-(\d\d))?", x)
+        if m and 1 <= int(m[2]) <= 12 and (m[3] or m[2] <= m[1][2:]):        # 1905-12 may also mean 1905 to 1912
+            return (f"{int(m[3])} " if m[3] else "") + f"{GED_MONTHS[int(m[2]) - 1]} {m[1]}"
+        return x.upper() if re.fullmatch(GED_DATE, x.upper()) else None
+    if not text:
+        return None
+    if one(text):
+        return one(text)
+    if re.fullmatch(rf"(BET {GED_DATE} AND|FROM {GED_DATE} TO|FROM|TO) {GED_DATE}|@#D[A-Z ]+@ .+|INT {GED_DATE} \(.+\)", text.upper()):
+        return text
+    m = re.fullmatch(r"(abt|about|ca\.?|bef|before|aft|after|cal|est) (.+)", text, re.I)
+    if m and one(m[2]):
+        return f"{GED_WORDS.get(m[1].upper(), m[1].upper())} {one(m[2])}"
+    m = re.fullmatch(r"(\d{4})\s*[-\u2013]\s*(\d{4})", text)
+    if m:
+        return f"BET {m[1]} AND {m[2]}"
+    m = re.fullmatch(r"([^()]+) \((.+)\)", text)
+    if m and one(m[1]):
+        return f"INT {one(m[1])} ({m[2]})"
+    return "(" + re.sub(r"[()]", "", text) + ")"
+
+
+def ged_line(level, tag, text="", raw=False):
+    text = " ".join(str(text or "").split())
+    text, out = text if raw else text.replace("@", "@@"), []
+    while len(text) > 200:
+        cut = 200
+        while cut > 1 and (text[cut - 1] in " @" or text[cut] in " @"):         # readers drop spaces at the seam
+            cut -= 1
+        cut = cut if cut > 1 else 200
+        out.append(text[:cut])
+        text = text[cut:]
+    out.append(text)
+    return [f"{level} {tag} {out[0]}".rstrip()] + [f"{level + 1} CONC {x}" for x in out[1:]]
+
+
+QUALITY = {"original": 3, "read": 3, "family": 1}        # GEDCOM QUAY; index: 2 for a register or transcription, else 0
+
+
+def cmd_gedcom_export(book, a):
+    """Write a tree file (GEDCOM) for other programs: only what publish-check calls ready, or everything with --all."""
+    if a.with_living:
+        need(a.all, "BAD_VALUE", "People who may be alive are never ready for others: --with-living only together with --all.")
+        only_user(a, "This writes full data of people who may be alive.")
+    with book.read() as db:
+        found = assess(db)
+        asks = {q["id"]: q["person"] for q in db.execute("SELECT id,person FROM question")}
+        people = {p["id"]: p for p in db.execute("SELECT * FROM person WHERE refuted IS NULL ORDER BY id")}
+        rels = {r["id"]: r for r in db.execute("SELECT * FROM relation WHERE refuted IS NULL ORDER BY id")}
+        searches = {s["id"]: s for s in db.execute("SELECT * FROM search")}
+    doubt = {p["id"]: p["why"] for p in found["unsure"]}
+    living = set() if a.with_living else {i for i, p in people.items() if may_be_living(p)}
+    keep = [i for i in people if a.all or i not in doubt]
+    need(keep, "NOTHING_READY", "No person is ready yet: see publish-check. For your own tree program, with every lead marked as unproven: --all.")
+    good_rel, inside = {r["id"] for r in found["rel_ok"]}, set(keep)
+    links = [r for i, r in rels.items() if r["a"] in inside and r["b"] in inside and (a.all or i in good_rel)]
+    # families: every couple, then each child under its couple; a third parent gets a family of its own
+    fams, parents, weak = {(r["a"], r["b"]): dict(kids=[], rel=r) for r in links if r["kind"] == "spouse"}, {}, {}
+    for r in links:
+        if r["id"] not in found["supported"]:
+            weak.setdefault(r["b"], []).append(f"{r['kind']} link to {'a person who may be alive' if r['a'] in living else people[r['a']]['name']}")
+        if r["kind"] == "parent":
+            parents.setdefault(r["b"], []).append(r["a"])
+    for child, ps in parents.items():
+        pairs = [tuple(sorted(ps))] if len(ps) < 3 else [k for k in fams if len(k) == 2 and set(k) <= set(ps)]
+        pairs += [(x,) for x in ps if not any(x in k for k in pairs)]
+        for k in pairs:
+            fams.setdefault(k, dict(kids=[], rel=None))["kids"].append(child)
+    number = {k: n for n, k in enumerate(fams, 1)}
+    member = {}
+    for k, f in fams.items():
+        for x in k:
+            member.setdefault(x, []).append(("FAMS", number[k]))
+        for x in f["kids"]:
+            member.setdefault(x, []).append(("FAMC", number[k]))
+    out = ["0 HEAD", "1 SOUR ANCESTOR_HELPER", f"2 VERS {VERSION}", "1 SUBM @U1@", "1 GEDC", "2 VERS 5.5.1", "2 FORM LINEAGE-LINKED", "1 CHAR UTF-8", "0 @U1@ SUBM", "1 NAME Ancestor Helper"]
+    sources, guessed = {}, 0
+    for i in keep:
+        p = people[i]
+        out.append(f"0 @I{i}@ INDI")
+        if i in living:
+            out += ["1 NAME Living", "1 RESN privacy"]
+        else:
+            name, last = " ".join(p["name"].replace("/", " ").split()), col(p, "surname")
+            if not (last and re.search(rf"(?<!\S){re.escape(last)}(?!\S)", name)):
+                words = name.split()
+                last = words[-1] if len(words) > 1 and any(c.isalpha() for c in words[-1]) else None
+                guessed += bool(last)
+            if last:
+                at = [m.start() for m in re.finditer(rf"(?<!\S){re.escape(last)}(?!\S)", name)][-1]
+                name = f"{name[:at]}/{last}/{name[at + len(last):]}"
+            out += ged_line(1, "NAME", name)
+            if is_woman(p) or norm(p["sex"]) in ("m", "male"):
+                out.append("1 SEX " + ("F" if is_woman(p) else "M"))
+            for tag, when, where in (("BIRT", p["birth"], p["birth_place"]), ("DEAT", p["death"], p["death_place"])):
+                if when or where:
+                    out.append(f"1 {tag}")
+                    out += (ged_line(2, "DATE", ged_date(when), raw=True) if when else []) + (ged_line(2, "PLAC", where) if where else [])
+                elif tag == "DEAT" and p["deceased"] > 0:
+                    out.append("1 DEAT Y")
+            for f in {f["id"]: f for f in found["support"].get(i, [])}.values():
+                s = searches[f["id"]]
+                if asks[s["question"]] in living:       # the record is about someone who may be alive
+                    continue
+                sources.setdefault(s["source"], f["source"])
+                out.append(f"1 SOUR @S{s['source']}@")
+                page = ", ".join(x for x in (s["years"], s["pages"], s["link"]) if x)
+                out += ged_line(2, "PAGE", page) if page and len(page) <= 200 else ged_line(2, "NOTE", page) if page else []
+                out.append(f"2 QUAY {QUALITY.get(f['level'], 2 if good_find(f) else 0)}")
+                if f["level"] == "index":
+                    out += ged_line(2, "NOTE", f"Not read in the record itself: {f['index_kind']}")
+            if i in doubt or i in weak:
+                out += ged_line(1, "NOTE", "NOT PROVEN: " + "; ".join(doubt.get(i, []) + weak.get(i, [])))
+        out += [f"1 {tag} @F{n}@" for tag, n in member.get(i, [])]
+    for k, f in fams.items():
+        out.append(f"0 @F{number[k]}@ FAM")
+        couple = sorted(k, key=lambda x: (is_woman(people[x]), norm(people[x]["sex"]) not in ("m", "male")))
+        tags = ("HUSB", "WIFE") if len(k) == 2 else ("WIFE",) if is_woman(people[k[0]]) else ("HUSB",)
+        out += [f"1 {tag} @I{x}@" for tag, x in zip(tags, couple)] + [f"1 CHIL @I{x}@" for x in f["kids"]]
+        r = f["rel"]
+        if r is not None and not living & set(k) and (col(r, "married") or col(r, "married_place")):
+            out.append("1 MARR")
+            out += (ged_line(2, "DATE", ged_date(r["married"]), raw=True) if r["married"] else []) + (ged_line(2, "PLAC", r["married_place"]) if r["married_place"] else [])
+    for sid, name in sources.items():
+        out += [f"0 @S{sid}@ SOUR"] + ged_line(1, "TITL", name)
+    out.append("0 TRLR")
+    os.makedirs(book.sub("export"), exist_ok=True)
+    path = book.sub("export", "tree-all.ged" if a.all else "tree-ready.ged")
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    os.replace(path + ".tmp", path)
+    return dict(file=path, persons=len(keep), families=len(fams), left_out=len(people) - len(keep), hidden_living=len(living & inside), surname_guessed=guessed,
+                message=("Everything in the book, for the user's own tree program only: unproven people carry a note 'NOT PROVEN'. Never upload this file. " if a.all else "Only entries that publish-check calls ready. Ask before uploading it anywhere. ")
+                + ("surname_guessed: the last word was taken as the surname; correct it with person-set --field surname." if guessed else ""))
 
 
 def http_json(url, data):
@@ -1935,6 +2269,7 @@ class Parser(argparse.ArgumentParser):
 
 def parser():
     p = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=VERSION)
     p.add_argument("--dir", required=True, help="research folder")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -1953,11 +2288,12 @@ def parser():
     cmd("setting", cmd_setting, A("key", nargs="?"), A("value", nargs="?"), yes)
     cmd("setup-standard", cmd_setup_standard, yes)
     cmd("session", cmd_session)
-    cmd("person-add", cmd_person_add, R("--name"), R("--origin"), A("--sex"), A("--birth"), A("--birth-place"), A("--death"), A("--death-place"), A("--deceased", action="store_true"), A("--note"), yes)
+    cmd("person-add", cmd_person_add, R("--name"), R("--origin"), A("--surname"), A("--sex"), A("--birth"), A("--birth-place"), A("--death"), A("--death-place"), A("--deceased", action="store_true"), A("--note"), yes)
     cmd("person-set", cmd_person_set, A("id", **num), R("--field", choices=PERSON_FIELDS), R("--value"), R("--reason"), yes)
     cmd("release", cmd_release, A("id", **num), R("--reason"), A("--undo", action="store_true"), yes)
-    cmd("relate", cmd_relate, A("kind", choices=("parent", "spouse")), A("a", **num), A("b", **num), R("--origin"), help="parent A B: A is the parent of B")
+    cmd("relate", cmd_relate, A("kind", choices=("parent", "spouse")), A("a", **num), A("b", **num), R("--origin"), A("--date", help="marriage date"), A("--place", help="marriage place"), help="parent A B: A is the parent of B; spouse A B")
     cmd("family", cmd_family, A("id", **num))
+    cmd("ancestors", cmd_ancestors, A("id", **num), A("--generations", type=int, default=5))
     cmd("refute", cmd_refute, A("table", choices=("person", "relation", "search")), A("id", **num), R("--reason"), A("--undo", action="store_true"))
     cmd("question-add", cmd_question_add, R("--person", **num), R("--text"))
     cmd("question-close", cmd_question_close, A("id", **num), R("--answer"))
@@ -2005,6 +2341,7 @@ def parser():
     cmd("backups", cmd_backups)
     cmd("restore", cmd_restore, A("name"), yes)
     cmd("gedcom", cmd_gedcom, A("file"), A("--save", action="store_true"), A("--as-new", action="store_true"))
+    cmd("gedcom-export", cmd_gedcom_export, A("--all", action="store_true", help="also unproven entries, marked"), A("--with-living", action="store_true"), yes)
     cmd("wikitree", cmd_wikitree, R("--question", **num), R("--last"), A("--first"), A("--birth", help="YYYY"), A("--spread", type=int, default=5))
     return p
 
