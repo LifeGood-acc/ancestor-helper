@@ -1736,6 +1736,24 @@ class Version060(Base):
             self.assertEqual([p.get(k) for p in a[0].values()], [p.get(k) for p in b[0].values()], k)
         self.assertEqual([(len(f["par"]), len(f["kids"]), f["married"], f["married_place"]) for f in b[1].values()], [(2, 1, "1 JUN 1848", "Neustadt")])
 
+    def test_christening_and_burial_are_not_exported_as_birth_and_death(self):
+        body = ("0 HEAD\n0 @I1@ INDI\n1 NAME Eva /Kurz/\n1 CHR\n2 DATE 3 FEB 1825\n2 PLAC Dom\n1 DEAT\n2 PLAC Neustadt\n1 BURI\n2 DATE 9 MAY 1880\n"
+                "0 @I2@ INDI\n1 NAME Ida /Lang/\n1 BIRT\n2 DATE 1820\n1 CHR\n2 DATE 1821\n2 PLAC Dom\n1 DEAT\n2 DATE 1879\n1 BURI\n2 DATE 1880\n0 TRLR\n")
+        self.run_("gedcom", self.ged(body), "--save")
+        path = self.run_("gedcom-export", "--all")["file"]
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertIn("1 NAME Eva /Kurz/\n1 CHR\n2 DATE 3 FEB 1825\n2 PLAC Dom\n1 DEAT\n2 PLAC Neustadt\n1 BURI\n2 DATE 9 MAY 1880\n", text)
+        self.assertIn("1 NAME Ida /Lang/\n1 BIRT\n2 DATE 1820\n1 CHR\n2 PLAC Dom\n1 DEAT\n2 DATE 1879\n", text)
+        again = H.read_gedcom(path)[0]
+        self.assertEqual([p.get("note") for p in again.values()], [p.get("note") for p in H.read_gedcom(self.ged(body))[0].values()])
+        self.run_("person-set", 1, "--field", "death", "--value", "1880-05-09", "--reason", "same day, other form")
+        self.assertIn("1 BURI\n2 DATE 9 MAY 1880", Path(self.run_("gedcom-export", "--all")["file"]).read_text(encoding="utf-8"))
+        self.run_("person-set", 1, "--field", "death", "--value", "1880-05-06", "--reason", "death record")
+        text = Path(self.run_("gedcom-export", "--all")["file"]).read_text(encoding="utf-8")
+        self.assertIn("1 DEAT\n2 DATE 6 MAY 1880\n2 PLAC Neustadt", text)
+        self.assertNotIn("BURI", text)
+        self.assertIn("1 CHR\n2 DATE 3 FEB 1825", text)
+
     def test_export_only_ready_with_sources(self):
         father, child, lead = self.person("Karl Alt", birth="1820", sex="M"), self.person("Anna Alt", birth="1850", sex="F"), self.person("Fremd Lead", origin="some tree", birth="1790")
         self.run_("relate", "parent", father, child, "--origin", "told by user")

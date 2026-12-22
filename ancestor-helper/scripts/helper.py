@@ -451,6 +451,19 @@ def cmd_release(book, a):
     return dict(id=a.id, released=True, message="Family history records only: birth, parents, marriage, old directories and newspapers. No present address, phone, work place, photos or social networks. Stays hidden in overview and export.")
 
 
+# What a tree file really said, kept in the note. The export turns it back into the right event.
+REALLY = {"birth": "Date of birth is the christening date.", "birth_place": "Place of birth is the christening place.", "death": "Date of death is the burial date."}
+
+
+def set_fact(db, pid, field, value, reason):
+    """Change a person. A new date or place is no longer the one of the christening or burial."""
+    was = row(db, "person", pid)
+    change(db, "person", pid, field, value, reason)
+    mark, note = REALLY.get(field), was["note"] or ""
+    if mark and mark in note and ged_date(was[field]) != ged_date(value):
+        change(db, "person", pid, "note", " ".join(note.replace(mark, " ").split()) or None, f"new {field}: " + reason[:200])
+
+
 PERSON_FIELDS = ("name", "surname", "sex", "birth", "birth_place", "death", "death_place", "deceased", "note")
 
 
@@ -468,7 +481,7 @@ def cmd_person_set(book, a):
         b0, d = year_max(was["birth"]), year_max(value) if a.field == "death" else None
         # A death long ago, read in a record, for someone without a recent birth (e.g. a parent known only from a child's baptism): no extra yes.
         long_ago = a.field == "death" and was["deceased"] != -1 and d is not None and d <= today().year - LIVING_YEARS and (b0 is None or b0 <= today().year - LIVING_YEARS)
-        change(db, "person", a.id, a.field, value, a.reason)
+        set_fact(db, a.id, a.field, value, a.reason)
         infer(db)
         if before and not may_be_living(row(db, "person", a.id)) and not long_ago:
             only_user(a, "After this change the person counts as dead.")
@@ -1203,7 +1216,7 @@ def cmd_clarify_answer(book, a):
             return dict(key=a.key, note=reading, message="Saved as read by the user. Now 'confirm' it if the user agrees that it is a find.")
         if kind == "person":
             need(a.field in TREE_FIELDS and (a.value or "").strip(), "BAD_VALUE", f"--field one of {', '.join(TREE_FIELDS)} and --value.")
-            change(db, "person", rid, a.field, a.value, "user: " + (a.reason or "clarified"))
+            set_fact(db, rid, a.field, a.value, "user: " + (a.reason or "clarified"))
             infer(db)
             db.execute("DELETE FROM parked WHERE key=?", (a.key,))
             return dict(key=a.key, field=a.field, value=a.value)
@@ -1904,11 +1917,13 @@ def read_gedcom(path):
         dead = p.get("dead") or any(k in p for k in ("death", "death_place", "buri", "buri_place"))
         if "birth" not in p and "chr" in p:
             p["birth"] = p["chr"]
-            notes.append("Date of birth is the christening date.")
+            notes.append(REALLY["birth"])
+        if "birth_place" not in p and "chr_place" in p:
+            notes.append(REALLY["birth_place"])
         p.setdefault("birth_place", p.get("chr_place"))
         if "death" not in p and "buri" in p:
             p["death"] = p["buri"]
-            notes.append("Date of death is the burial date.")
+            notes.append(REALLY["death"])
         if notes:
             p["note"] = " ".join(notes)
         born = year_max(p.get("birth"))
@@ -2159,11 +2174,14 @@ def cmd_gedcom_export(book, a):
             out += ged_line(1, "NAME", name)
             if is_woman(p) or norm(p["sex"]) in ("m", "male"):
                 out.append("1 SEX " + ("F" if is_woman(p) else "M"))
-            for tag, when, where in (("BIRT", p["birth"], p["birth_place"]), ("DEAT", p["death"], p["death_place"])):
+            real = {k for k, mark in REALLY.items() if mark in (p["note"] or "")}        # christening and burial stay what they are
+            pick = lambda field, other: p[field] if (field in real) == other else None
+            for tag, when, where in (("BIRT", pick("birth", False), pick("birth_place", False)), ("CHR", pick("birth", True), pick("birth_place", True)),
+                                     ("DEAT", pick("death", False), p["death_place"]), ("BURI", pick("death", True), None)):
                 if when or where:
                     out.append(f"1 {tag}")
                     out += (ged_line(2, "DATE", ged_date(when), raw=True) if when else []) + (ged_line(2, "PLAC", where) if where else [])
-                elif tag == "DEAT" and p["deceased"] > 0:
+                elif tag == "DEAT" and (p["deceased"] > 0 or "death" in real):
                     out.append("1 DEAT Y")
             for f in {f["id"]: f for f in found["support"].get(i, [])}.values():
                 s = searches[f["id"]]
