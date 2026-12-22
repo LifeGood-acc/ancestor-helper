@@ -2196,8 +2196,9 @@ def cmd_gedcom_export(book, a):
                 out.append(f"2 QUAY {QUALITY.get(f['level'], 2 if good_find(f) else 0)}")
                 if f["level"] == "index":
                     out += ged_line(2, "NOTE", f"Not read in the record itself: {f['index_kind']}")
-            if i in doubt or i in weak:
-                out += ged_line(1, "NOTE", "NOT PROVEN: " + "; ".join(doubt.get(i, []) + weak.get(i, [])))
+        why = ([] if i in living else doubt.get(i, [])) + weak.get(i, [])       # an unproven link is marked for living people too
+        if why:
+            out += ged_line(1, "NOTE", "NOT PROVEN: " + "; ".join(why))
         out += [f"1 {tag} @F{n}@" for tag, n in member.get(i, [])]
     for k, f in fams.items():
         out.append(f"0 @F{number[k]}@ FAM")

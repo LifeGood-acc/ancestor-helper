@@ -1790,6 +1790,18 @@ class Version060(Base):
                 self.assertNotIn(word, Path(path).read_text(encoding="utf-8-sig"), path)
         self.assertIn("Geheim", Path(self.run_("gedcom-export", "--all", "--with-living", "--user-said-yes")["file"]).read_text(encoding="utf-8"))
 
+    def test_unproven_link_of_a_living_person_is_marked(self):
+        parent = self.person("Clara Muster", birth="1900", death="1970")
+        for name, birth in (("Geheim Muster", "1960"), ("Geheim Partner", "1950")):
+            self.run_("person-add", "--name", name, "--origin", "told by user", "--birth", birth)
+        self.run_("relate", "parent", parent, 2, "--origin", "some tree")
+        self.run_("relate", "parent", 2, 3, "--origin", "some tree")
+        text = Path(self.run_("gedcom-export", "--all")["file"]).read_text(encoding="utf-8")
+        self.assertIn("1 NAME Living\n1 RESN privacy\n1 NOTE NOT PROVEN: parent link to Clara Muster\n", text)
+        self.assertIn("1 NOTE NOT PROVEN: parent link to a person who may be alive\n", text)
+        for word in ("Geheim", "1960", "1950"):
+            self.assertNotIn(word, text)
+
     def test_csv_has_hypotheses(self):
         q = self.case()
         h = self.run_("hypothesis-add", "--question", q, "--text", "X is the father")["id"]
