@@ -172,11 +172,17 @@ def may_be_living(p):
 
 
 def infer(db):
-    """Latest possible birth year: parents are at least 12 years older than a child, children are born in a parent's lifetime."""
+    """Save the latest possible birth year of everybody who has relatives with dates."""
     people, died = {}, {}
     for r in db.execute("SELECT id,birth,death FROM person WHERE refuted IS NULL"):
         people[r["id"]], died[r["id"]] = year_max(r["birth"]), year_max(r["death"])
-    links = [(r["a"], r["b"]) for r in db.execute("SELECT a,b FROM relation WHERE kind='parent' AND refuted IS NULL")]
+    late = latest_births(people, died, [(r["a"], r["b"]) for r in db.execute("SELECT a,b FROM relation WHERE kind='parent' AND refuted IS NULL")])
+    db.execute("UPDATE person SET latest_birth=NULL")
+    db.executemany("UPDATE person SET latest_birth=? WHERE id=?", [(y, i) for i, y in late.items()])
+
+
+def latest_births(people, died, links):
+    """Latest possible birth year: parents are at least 12 years older than a child, children are born in a parent's lifetime."""
     late, changed, rounds = {}, True, 0
     while changed and rounds < 100:
         changed, rounds = False, rounds + 1
@@ -187,8 +193,7 @@ def infer(db):
             ends = [y for y in (died.get(parent) and died[parent] + 1, people.get(parent) and people[parent] + 90, late.get(parent) and late[parent] + 90) if y]
             if child in people and ends and min(ends) < late.get(child, 9999):
                 late[child], changed = min(ends), True
-    db.execute("UPDATE person SET latest_birth=NULL")
-    db.executemany("UPDATE person SET latest_birth=? WHERE id=?", [(y, i) for i, y in late.items()])
+    return late
 
 
 def off_limits(p):
@@ -1934,9 +1939,13 @@ def read_gedcom(path):
         born = year_max(p.get("birth"))
         recent = p.get("birth") and (born is None or born > today().year - LIVING_YEARS)
         p["deceased"] = bool(dead and not recent)       # recent birth: a death year decides, or the user
-        p["living"] = bool(p.get("private")) or may_be_living(dict(deceased=p["deceased"], birth=p.get("birth"), death=p.get("death")))
-    if has_circle({(x, k) for f in fams.values() for x in f["par"] for k in f["kids"] if x != k and x in people and k in people}):
+    links = {(x, k) for f in fams.values() for x in f["par"] for k in f["kids"] if x != k and x in people and k in people}
+    if has_circle(links):
         warn.append("CIRCLE")
+        links = ()
+    late = latest_births({x: year_max(p.get("birth")) for x, p in people.items()}, {x: year_max(p.get("death")) for x, p in people.items()}, sorted(links))
+    for x, p in people.items():         # as in the book: a mother without dates, but with a child born in 1850, is dead
+        p["living"] = bool(p.get("private")) or may_be_living(dict(deceased=p["deceased"], birth=p.get("birth"), death=p.get("death"), latest_birth=late.get(x)))
     return people, fams, warn
 
 
@@ -2106,7 +2115,11 @@ def ged_date(text):
     m = re.fullmatch(r"([^()]+) \((.+)\)", text)
     if m and one(m[1]):
         return f"INT {one(m[1])} ({m[2]})"
-    return "(" + re.sub(r"[()]", "", text) + ")"
+    m = re.fullmatch(r"([12]\d)(\d\d)\s*[-\u2013]\s*(\d\d)", text)
+    if m and m[3] > m[2]:                       # 1850-55; 1905-12 means the month or 1912, both lie in between
+        return f"BET {m[1]}{m[2]} AND {m[1]}{m[3]}"
+    year, phrase = year_max(text), " ".join(re.sub(r"[()]", " ", text).split())
+    return f"INT {year} ({phrase})" if year else f"({phrase})"      # with a year, so that nobody seems to be alive after reading it again
 
 
 def ged_line(level, tag, text="", raw=False):
@@ -2188,7 +2201,7 @@ def cmd_gedcom_export(book, a):
                 if when or where:
                     out.append(f"1 {tag}")
                     out += (ged_line(2, "DATE", ged_date(when), raw=True) if when else []) + (ged_line(2, "PLAC", where) if where else [])
-                elif tag == "DEAT" and (p["deceased"] > 0 or "death" in real):
+                elif tag == "DEAT" and (p["deceased"] > 0 or "death" in real and p["death"]):
                     out.append("1 DEAT Y")
             for f in {f["id"]: f for f in found["support"].get(i, [])}.values():
                 s = searches[f["id"]]

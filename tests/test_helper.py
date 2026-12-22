@@ -1712,7 +1712,7 @@ class Version060(Base):
         self.assertEqual(self.code("relate", "parent", a, b, "--origin", "x", "--date", "1848"), "BAD_VALUE")
 
     def test_gedcom_date(self):
-        for text, want in (("1862", "1862"), ("1862-03-05", "5 MAR 1862"), ("1862-03", "MAR 1862"), ("1905-12", "(1905-12)"), ("abt 1862", "ABT 1862"), ("ca. 1862", "ABT 1862"),
+        for text, want in (("1862", "1862"), ("1862-03-05", "5 MAR 1862"), ("1862-03", "MAR 1862"), ("1905-12", "BET 1905 AND 1912"), ("1850-55", "BET 1850 AND 1855"), ("5. März 1862", "INT 1862 (5. März 1862)"), ("um 1850 (Kirchenbuch)", "INT 1850 (um 1850 Kirchenbuch)"), ("abt 1862", "ABT 1862"), ("ca. 1862", "ABT 1862"),
                            ("bef 1862-03-05", "BEF 5 MAR 1862"), ("1860-1865", "BET 1860 AND 1865"), ("1905 (Meiji 38)", "INT 1905 (Meiji 38)"), ("BET 1860 AND 1865", "BET 1860 AND 1865"),
                            ("@#DJULIAN@ 5 MAR 1700", "@#DJULIAN@ 5 MAR 1700"), ("im Winter", "(im Winter)"), ("", None)):
             self.assertEqual(H.ged_date(text), want, text)
@@ -1732,6 +1732,21 @@ class Version060(Base):
         self.assertEqual((back["name"], back["surname"], back["birth_place"]), (name, "Muster", place))
         other = self.ged("0 HEAD\n0 @I1@ INDI\n1 NAME A /B/\n1 BIRT\n2 DATE 1850\n2 PLAC Neu\n3 CONC stadt, \n3 CONC Land\n3 CONT Kreis\n1 NOTE x\n2 CONC y\n1 SEX F\n")
         self.assertEqual([H.read_gedcom(other)[0]["@I1@"][k] for k in ("birth_place", "sex")], ["Neustadt, Land Kreis", "F"])
+
+    def test_nobody_comes_back_to_life(self):
+        """What the book can judge, it can also judge after an export and import."""
+        for text in ("1850-55", "1905-12", "1925/26", "5. März 1862", "um 1850 (Kirchenbuch)", "1850?", "1862-03", "5.3.1862", "vers 1850", "bis 1850", "aft 1850", "im Winter", "1905 (Meiji 38)"):
+            self.assertEqual(H.year_max(H.ged_date(text)), H.year_max(text), text)
+        self.person("Vater Alt", birth="1850-55", birth_place="Dorf")
+        r = self.run_("gedcom-export")
+        self.assertEqual(self.run_("gedcom", r["file"])["maybe_living"], 0)
+
+    def test_undated_mother_keeps_her_data(self):
+        body = ("0 HEAD\n0 @I1@ INDI\n1 NAME Eva /Kurz/\n1 BIRT\n2 PLAC Dorf\n0 @I2@ INDI\n1 NAME Ida /Lang/\n1 BIRT\n2 DATE 1850\n0 @I3@ INDI\n1 NAME Neu /Lang/\n1 BIRT\n2 PLAC Geheim\n"
+                "0 @F1@ FAM\n1 WIFE @I1@\n1 CHIL @I2@\n0 @F2@ FAM\n1 WIFE @I3@\n")
+        self.assertEqual(self.run_("gedcom", self.ged(body), "--save")["maybe_living"], 1)
+        self.assertEqual(self.run_("family", 1)["person"]["birth_place"], "Dorf")
+        self.assertNotIn("birth_place", self.run_("family", 3)["person"])
 
     def test_export_and_import_again(self):
         self.run_("gedcom", self.ged(self.GED), "--save")
