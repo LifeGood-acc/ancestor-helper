@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -17,7 +17,7 @@ LIGHTS = ("green", "yellow", "red", "unknown")
 RED_SITES = ("familysearch.org", "matricula-online.eu", "geni.com")
 RED_BRANDS = ("ancestry", "myheritage")          # every country domain
 SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "0", "error_pause_minutes": "5",
-            "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "session_start": ""}
+            "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "new_sources": "ask", "session_start": ""}
 LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 1000, 1024 * 1024, 30
 BOOK_PAGES, NOTES_MAX = 500, 20 * 1024 * 1024        # one book or film at a time; pauses and daily limits still apply
 NEAR = 250                      # notes: all words within this many characters
@@ -75,7 +75,10 @@ EXTRA = ("""CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTE
          """CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY, hypothesis INTEGER NOT NULL REFERENCES hypothesis(id),
   side TEXT NOT NULL CHECK(side IN('for','against')), text TEXT NOT NULL, search INTEGER REFERENCES search(id), link TEXT, at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS index_kind(search INTEGER PRIMARY KEY REFERENCES search(id),
-  kind TEXT NOT NULL CHECK(kind IN('register','transcription','tree','unknown')))""")
+  kind TEXT NOT NULL CHECK(kind IN('register','transcription','tree','unknown')))""",
+         # Added in 0.7.0: a relation concluded from a record that does not name it; rows already taken over from a worker's book.
+         """CREATE TABLE IF NOT EXISTS inferred(relation INTEGER PRIMARY KEY REFERENCES relation(id), reason TEXT NOT NULL, at TEXT NOT NULL)""",
+         """CREATE TABLE IF NOT EXISTS merged(book TEXT NOT NULL, tbl TEXT NOT NULL, theirs INTEGER NOT NULL, ours INTEGER NOT NULL, PRIMARY KEY(book,tbl,theirs))""")
 HYPO_STATES = ("open", "likely", "refuted", "proven")
 INDEX_KINDS = ("register", "transcription", "tree", "unknown")
 # Added in 0.6.0, also to older research books: (table, column).
@@ -687,26 +690,30 @@ def cmd_source_useful(book, a):
 
 
 def cmd_source_confirm(book, a):
+    """The user's yes for one or several grey-zone sources."""
     with book.write() as db:
-        s = row(db, "source", a.id)
-        need(s["light"] == "yellow" and not forbidden(s["host"]), "NOT_YELLOW", "Only a grey-zone (yellow) source can be confirmed. A confirmation never overrides a ban.")
-        need(a.user_said_yes, "ASK_USER", "Explain the risk first. Call again with --user-said-yes only after the user agreed to this archive.")
-        change(db, "source", a.id, "confirmed", now().isoformat(), "user confirmed")
-    return dict(id=a.id)
+        for sid in a.id:
+            s = row(db, "source", sid)
+            need(s["light"] == "yellow" and not forbidden(s["host"]), "NOT_YELLOW", "Only a grey-zone (yellow) source can be confirmed. A confirmation never overrides a ban.")
+        need(a.user_said_yes, "ASK_USER", "Explain the risk first. Call again with --user-said-yes only after the user agreed to these archives.")
+        for sid in a.id:
+            change(db, "source", sid, "confirmed", now().isoformat(), "user confirmed")
+    return dict(id=a.id[0], **({"ids": a.id} if len(a.id) > 1 else {}))
 
 
 def cmd_source_allow(book, a):
-    """The user decides to let the helper read a site whose terms forbid it, with the user's own access."""
+    """The user decides to let the helper read sites whose terms forbid it, with the user's own access. Name each site to the user."""
     with book.write() as db:
-        s = row(db, "source", a.id)
-        need(s["light"] == "red", "NOT_RED", "Only for a red source.")
-        h = db.execute("SELECT banned FROM host WHERE host=?", (s["host"],)).fetchone()
-        need(not (h and (h["banned"] or "").startswith(REFUSED + " Once")), "REFUSED_ONCE", "The site refused access once. Ask the user whether the helper may try one more time, then: unblock.")
-        need(not (h and h["banned"]), "RED", "This site itself shut the helper out. Nobody can allow that here, only the site.")
-        need(settings(db)["forbidden_sites"] == "ask", "ASK_USER", "The user has not chosen to decide about forbidden sites. Do not press; use the hand round.")
-        only_user(a, f"The terms of {s['host']} forbid automated access. The account or internet address may be blocked for good.")
-        change(db, "source", a.id, "confirmed", now().isoformat(), "user allowed a red site")
-    return dict(id=a.id, message="Visible browser only, through the gate. Stop for good at 403 or a ban, and at any captcha. source-revoke takes it back.")
+        for sid in a.id:
+            s = row(db, "source", sid)
+            need(s["light"] == "red", "NOT_RED", "Only for a red source.")
+            h = db.execute("SELECT banned FROM host WHERE host=?", (s["host"],)).fetchone()
+            need(not (h and (h["banned"] or "").startswith(REFUSED + " Once")), "REFUSED_ONCE", "The site refused access once. Ask the user whether the helper may try one more time, then: unblock.")
+            need(not (h and h["banned"]), "RED", "This site itself shut the helper out. Nobody can allow that here, only the site.")
+            need(settings(db)["forbidden_sites"] == "ask", "ASK_USER", "The user has not chosen to decide about forbidden sites. Do not press; use the hand round.")
+            only_user(a, f"The terms of {s['host']} forbid automated access. The account or internet address may be blocked for good.")
+            change(db, "source", sid, "confirmed", now().isoformat(), "user allowed a red site")
+    return dict(id=a.id[0], **({"ids": a.id} if len(a.id) > 1 else {}), message="Visible browser only, through the gate. Stop for good at 403 or a ban, and at any captcha. source-revoke takes it back.")
 
 
 def cmd_unblock(book, a):
@@ -748,7 +755,7 @@ def cmd_setting(book, a):
             return dict(settings=settings(db))
     need(a.key in SETTINGS and a.key != "session_start", "BAD_SETTING", "Settings: " + ", ".join(k for k in SETTINGS if k != "session_start"))
     v = need(a.value, "BAD_VALUE", "Give a value.")
-    choices = {"mode": ("standard", "expert"), "scope": ("question", "siblings", "family"), "report": ("end", "each"), "requests": ("none", "last", "ok"), "effort": ("none", "few"), "leads": ("good", "fair", "all"), "forbidden_sites": ("never", "ask"), "setup": ("open", "done")}
+    choices = {"mode": ("standard", "expert"), "scope": ("question", "siblings", "family"), "report": ("end", "each"), "requests": ("none", "last", "ok"), "effort": ("none", "few"), "leads": ("good", "fair", "all"), "forbidden_sites": ("never", "ask"), "new_sources": ("ask", "all"), "setup": ("open", "done")}
     if a.key in choices:
         need(v in choices[a.key], "BAD_VALUE", f"{a.key}: {', '.join(choices[a.key])}")
     elif a.key == "minutes":
@@ -763,6 +770,8 @@ def cmd_setting(book, a):
         only_user(a, "Expert mode also searches grey-zone archives.")
     if a.key == "forbidden_sites" and v == "ask":
         only_user(a, "This lets the user allow single sites that forbid automated access. Say the risk: the account can be closed.")
+    if a.key == "new_sources" and v == "all":
+        only_user(a, "One yes for every grey-zone source, also those found later. Say the risk: an archive may block the user's access.")
     if a.key == "pages_per_day" and (v == "none" or int(v) > 30):
         only_user(a, "More than 30 pages a day, or no limit, can get the user blocked.")
     with book.write() as db:
@@ -770,6 +779,8 @@ def cmd_setting(book, a):
             need(db.execute("SELECT 1 FROM setting WHERE key='leads'").fetchone(), "LEADS",
                  "First settle with the user how weak a clue may be, then save it: setting leads good|fair|all.")
         db.execute("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (a.key, v))
+        if a.key == "new_sources" and v == "all":               # grey-zone sources need expert mode as well: the same yes
+            db.execute("INSERT INTO setting VALUES('mode','expert') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
         if a.key == "forbidden_sites" and v == "never":         # every single yes is gone too
             for x in db.execute("SELECT id FROM source WHERE light='red' AND confirmed IS NOT NULL").fetchall():
                 change(db, "source", x["id"], "confirmed", None, "user revoked all")
@@ -789,6 +800,176 @@ def cmd_setup_standard(book, a):
         need(not conflicts, "CUSTOM_SETUP", "This book already has custom answers: " + ", ".join(conflicts) + ". Finish setup with those answers instead.")
         db.executemany("INSERT INTO setting VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", STANDARD_SETUP.items())
     return dict(settings=STANDARD_SETUP.copy(), message="Standard setup saved.")
+
+
+def ways(db):
+    """Every source, by what is still needed before the helper may read there."""
+    cfg, out = settings(db), dict(ready=[], ask_user=[], look_up=[], closed=[], left_to_user=[])
+    red = {r["host"] for r in db.execute("SELECT host FROM source WHERE light='red'")}
+    for s in db.execute("SELECT * FROM source WHERE host<>'family.invalid' ORDER BY id").fetchall():
+        if s["useful"] == "no" or s["url"].endswith(".invalid/") or s["host"].endswith(".invalid"):
+            continue
+        h = db.execute("SELECT * FROM host WHERE host=?", (s["host"],)).fetchone()
+        e = dict(id=s["id"], name=s["name"], url=s["url"])
+        if h and h["banned"]:
+            key, e["why"] = "closed", h["banned"]
+        elif s["light"] == "red" or forbidden(s["host"]) or s["host"] in red:
+            key = "ready" if s["confirmed"] and cfg["forbidden_sites"] == "ask" else "ask_user" if cfg["forbidden_sites"] == "ask" and s["light"] == "red" else "left_to_user"
+            if key == "ask_user":
+                e.update(why="The terms forbid programs: the account or internet address may be closed for good.", then=f"source-allow {s['id']} --user-said-yes")
+        elif s["light"] == "unknown":
+            key, e["then"] = "look_up", f"source-light {s['id']} yellow|green ..."
+        elif s["light"] == "yellow" and not (cfg["mode"] == "expert" and (s["confirmed"] or cfg["new_sources"] == "all")):
+            key = "ask_user"
+            e.update(why="The terms neither allow nor forbid it: the archive may block access.", then=f"source-confirm {s['id']} --user-said-yes")
+        elif stale(s) and not (s["light"] == "yellow" and cfg["new_sources"] == "all"):
+            key, e["then"] = "look_up", f"read the terms again: source-light {s['id']} ..."
+        else:
+            key = "ready"
+        out[key].append(e)
+    return out
+
+
+def cmd_preflight(book, a):
+    """Before a long search or a team of helper agents starts: every permission still missing, so that the user is asked once and not in the middle."""
+    with book.read() as db:
+        if a.sources:
+            for sid in a.sources:
+                row(db, "source", sid)
+        found, cfg = ways(db), settings(db)
+        if a.sources:
+            found = {k: [e for e in v if e["id"] in a.sources] for k, v in found.items()}
+        read = {r["host"]: dict(today=r["d"], total=r["n"]) for r in db.execute(
+            "SELECT host, count(*) n, sum(at>=?) d FROM visit GROUP BY host ORDER BY n DESC LIMIT 20", (today().isoformat(),))}
+    limits = {k: cfg[k] for k in ("pages_per_day", "minutes", "delay_seconds")}
+    say = ["Ask the user once, for all sources under ask_user together, name each site and its risk. " if found["ask_user"] else "Nothing to ask: start. "]
+    say.append("look_up is your own work, not the user's. " if found["look_up"] else "")
+    say.append("limits are the only limits there are. Never invent another one, for yourself or for helper agents.")
+    return dict(start_now=not found["ask_user"], **{k: v[:LIST_MAX] for k, v in found.items()}, limits=limits, pages_read=read, message="".join(say))
+
+
+MERGE = ("person", "relation", "question", "source", "search")
+
+
+def cmd_merge(book, a):
+    """Take over what a helper agent logged in its own copy of this book: new people, questions, sources, searches, books, notes on sites. Can be repeated."""
+    path = os.path.abspath(os.path.expanduser(a.folder))
+    path = path if path.endswith(".db") else os.path.join(path, "research.db")
+    need(os.path.isfile(path), "NO_BOOK", "No research book in that folder.")
+    need(os.path.realpath(path) != os.path.realpath(book.path), "SAME_BOOK", "That is this book itself.")
+    check_db(path)
+    src = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True)
+    src.row_factory = sqlite3.Row
+    here, name = os.path.dirname(path), os.path.realpath(path)
+    has = lambda t: src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+    get = lambda t: src.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() if has(t) else []
+    new, images, notes = dict.fromkeys(MERGE + ("book", "howto", "hypothesis", "evidence"), 0), 0, []
+    try:
+        with book.write() as db:
+            ids = {t: {} for t in MERGE + ("hypothesis",)}
+            for r in db.execute("SELECT * FROM merged WHERE book=?", (name,)):
+                ids.setdefault(r["tbl"], {})[r["theirs"]] = r["ours"]
+
+            def first(d, t, r):
+                """What a row was called before anybody corrected it."""
+                x = d.execute("SELECT old FROM history WHERE tbl=? AND row=? AND field='name' ORDER BY id LIMIT 1", (t, r["id"])).fetchone()
+                return x[0] if x else r["name"]
+
+            def same(t, r):
+                """The row this copy started with, or an equal one: its number here."""
+                if t == "person":               # both sides may have corrected the name since the copy was made
+                    for x in db.execute("SELECT * FROM person WHERE created=? AND origin=?", (r["created"], r["origin"])):
+                        if first(db, t, x) == first(src, t, r):
+                            return x["id"]
+                    return None
+                q = {"relation": ("kind", "a", "b"), "question": ("person", "text"), "source": ("url",),
+                     "search": ("question", "source", "scope_key", "result", "at"), "hypothesis": ("question", "text")}[t]
+                x = db.execute(f"SELECT id FROM {t} WHERE " + " AND ".join(f"{c} IS ?" for c in q), [r[c] for c in q]).fetchone()
+                return x and x["id"]
+
+            def put(t, r, **swap):
+                """Insert or recognise one row. True if it is new here."""
+                if r["id"] in ids[t]:
+                    return False
+                v = dict(r, **swap)
+                old = same(t, v)
+                v.pop("id")
+                if old is None:
+                    cols = [c for c in v if c in {x[1] for x in db.execute(f"PRAGMA table_info({t})")}]
+                    old = db.execute(f"INSERT INTO {t}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [v[c] for c in cols]).lastrowid
+                    new[t] = new.get(t, 0) + 1
+                    fresh = True
+                else:
+                    fresh = False
+                ids[t][r["id"]] = old
+                db.execute("INSERT OR IGNORE INTO merged VALUES(?,?,?,?)", (name, t, r["id"], old))
+                return fresh
+
+            for r in get("person"):
+                if put("person", r, released=None) and r["deceased"] > 0 and not r["death"]:
+                    notes.append(f"person {ids['person'][r['id']]}: taken over as deceased on the agent's word")
+            for r in get("relation"):
+                put("relation", r, a=ids["person"][r["a"]], b=ids["person"][r["b"]])
+            for r in get("question"):
+                put("question", r, person=ids["person"][r["person"]])
+            for r in get("source"):
+                put("source", r, confirmed=None)            # a yes is the user's and is given in this book
+            proof, kind, reader = ({r[k]: r for r in get(t)} for t, k in (("proof", "id"), ("index_kind", "search"), ("reader", "search")))
+            for r in get("search"):
+                if put("search", r, question=ids["question"][r["question"]], source=ids["source"][r["source"]], confirmed=None):
+                    n = ids["search"][r["id"]]
+                    if r["id"] in proof:
+                        x = proof[r["id"]]
+                        db.execute("INSERT OR IGNORE INTO proof(id,seen,why,at) VALUES(?,?,?,?)", (n, x["seen"], x["why"], x["at"]))
+                    if r["id"] in kind:
+                        db.execute("INSERT OR IGNORE INTO index_kind(search,kind) VALUES(?,?)", (n, kind[r["id"]]["kind"]))
+                    by = reader[r["id"]]["by"] if r["id"] in reader else "agent"
+                    db.execute("INSERT OR IGNORE INTO reader(search,by,at) VALUES(?,?,?)", (n, by, r["at"]))
+                    if r["image"] and re.fullmatch(r"evidence/[0-9a-f]{16}\.(jpg|png|webp)", r["image"]):
+                        file = os.path.join(here, *r["image"].split("/"))
+                        if os.path.isfile(file):
+                            keep_image(book, take_image(book, file))
+                            images += 1
+                        elif not os.path.isfile(book.sub(*r["image"].split("/"))):
+                            notes.append(f"search {n}: picture missing in the copy")
+            for b in get("book"):
+                before = db.execute("SELECT count(*) FROM book").fetchone()[0]
+                put_book(db, b["place"], b["faith"], b["record"], b["years"], b["state"], b["missing"], b["link"], ids["search"].get(b["search"]), col(b, "volume"))
+                new["book"] += db.execute("SELECT count(*) FROM book").fetchone()[0] - before
+            for h in get("howto"):
+                sid = ids["source"][h["source"]]
+                if not db.execute("SELECT 1 FROM howto WHERE source=? AND text=?", (sid, h["text"])).fetchone():
+                    db.execute("INSERT INTO howto(source,text,at) VALUES(?,?,?)", (sid, h["text"], h["at"]))
+                    new["howto"] += 1
+            for h in get("hypothesis"):
+                put("hypothesis", h, question=ids["question"][h["question"]], status="open" if h["status"] == "proven" else h["status"])
+            for e in get("evidence"):
+                hid = ids["hypothesis"][e["hypothesis"]]
+                if not db.execute("SELECT 1 FROM evidence WHERE hypothesis=? AND side=? AND text=?", (hid, e["side"], e["text"])).fetchone():
+                    db.execute("INSERT INTO evidence(hypothesis,side,text,search,link,at) VALUES(?,?,?,?,?,?)", (hid, e["side"], e["text"], ids["search"].get(e["search"]), e["link"], e["at"]))
+                    new["evidence"] += 1
+            for v in get("visit"):                          # so that pages_read and the day's count stay true
+                sid, qid = ids["source"][v["source"]], ids["question"][v["question"]]
+                if v["id"] not in ids.setdefault("visit", {}):
+                    if not db.execute("SELECT 1 FROM visit WHERE id=? AND source=? AND question=? AND at=?", (v["id"], sid, qid, v["at"])).fetchone():
+                        db.execute("INSERT INTO visit(source,question,host,method,at) VALUES(?,?,?,?,?)", (sid, qid, v["host"], v["method"], v["at"]))
+                    db.execute("INSERT OR IGNORE INTO merged VALUES(?,?,?,?)", (name, "visit", v["id"], 0))
+            for s in get("relproof"):
+                rel = ids["relation"].get(s["relation"])
+                if rel and s["search"] in ids["search"] and not db.execute("SELECT 1 FROM relproof WHERE relation=?", (rel,)).fetchone():
+                    db.execute("INSERT INTO relproof(relation,search,at) VALUES(?,?,?)", (rel, ids["search"][s["search"]], s["at"]))
+                    for g in (g for g in get("inferred") if g["relation"] == s["relation"]):
+                        db.execute("INSERT OR IGNORE INTO inferred(relation,reason,at) VALUES(?,?,?)", (rel, g["reason"], g["at"]))
+            ours = {tuple(h) for h in db.execute("SELECT at,tbl,row,field FROM history")}
+            corrected = [dict(tbl=h["tbl"], id=ids[h["tbl"]].get(h["row"]), field=h["field"], reason=h["reason"]) for h in get("history")
+                         if h["tbl"] in ("person", "relation", "search") and h["row"] in ids[h["tbl"]] and (h["at"], h["tbl"], h["row"], h["field"]) not in ours
+                         and h["field"] not in ("confirmed", "released")]
+            infer(db)
+    finally:
+        src.close()
+    return dict(new=new, images=images, **({"notes": notes[:20]} if notes else {}), **({"corrected_in_copy": corrected[:30]} if corrected else {}),
+                message="Finds read by a helper agent are leads until you have read the record yourself (originals). Nothing in this book was overwritten: "
+                        "check corrected_in_copy (rows the agent changed or marked as wrong) and repeat here what is right.")
 
 
 def cmd_session(book, a):
@@ -833,12 +1014,12 @@ def gate(db, sid, qid, method, pages=1, browser=None):
         hand("RED", "Another entry for this site is marked as forbidden.")
     if s["light"] == "unknown":
         hand("UNKNOWN", "Nobody has looked at the rules of this site yet.", "Read its terms yourself now and set the light with source-light. Page does not open: yellow with --evidence 'terms not readable'. Do not ask the user to read terms.")
-    if stale(s):
+    if stale(s) and not (s["light"] == "yellow" and cfg["new_sources"] == "all"):
         hand("RECHECK", "The terms were last checked too long ago.", "Read the terms again yourself and set the light. Do not ask the user to read terms.")
     if s["light"] == "yellow":
         if cfg["mode"] != "expert":
             hand("EXPERT_ONLY", "Grey zone: no ban found, no permission either. Only in expert mode.", "Offer expert mode, or use the hand round.")
-        if not s["confirmed"]:
+        if not s["confirmed"] and cfg["new_sources"] != "all":
             hand("CONFIRM", "The user has not confirmed this archive yet.", "Explain the risk (block of account or internet address) and ask.")
         if method == "api":
             hand("BROWSER_ONLY", "In the grey zone the helper only uses the visible browser.", "Use the browser.")
@@ -1048,7 +1229,10 @@ def cmd_relation_proof(book, a):
         need(q["person"] in ((r["b"],) if r["kind"] == "parent" else (r["a"], r["b"])), "OTHER_PERSON",
              "The find must belong to a question about the child (parent relation) or one of the partners.")
         db.execute("INSERT OR REPLACE INTO relproof(relation,search,at) VALUES(?,?,?)", (a.id, a.search, now().isoformat()))
-    return dict(relation=a.id, search=a.search)
+        db.execute("DELETE FROM inferred WHERE relation=?", (a.id,))
+        if a.inferred:
+            db.execute("INSERT INTO inferred(relation,reason,at) VALUES(?,?,?)", (a.id, short(a.inferred, "inferred"), now().isoformat()))
+    return dict(relation=a.id, search=a.search, **({"inferred": a.inferred} if a.inferred else {}))
 
 
 def assess(db):
@@ -1067,6 +1251,7 @@ def assess(db):
         hyp.setdefault(h["question"], []).append(h)
     against = {e["hypothesis"] for e in db.execute("SELECT hypothesis FROM evidence WHERE side='against'")} if has_table(db, "evidence") else set()
     proof = {r["relation"]: r["search"] for r in db.execute("SELECT * FROM relproof")} if has_table(db, "relproof") else {}
+    guess = {r["relation"]: r["reason"] for r in db.execute("SELECT * FROM inferred")} if has_table(db, "inferred") else {}
     all_people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
     rels = db.execute("SELECT * FROM relation WHERE refuted IS NULL").fetchall()
     hidden = {p["id"] for p in all_people.values() if off_limits(p) or may_be_living(p)}
@@ -1099,7 +1284,7 @@ def assess(db):
             supported.add(r["id"])
         if r["a"] in hidden or r["b"] in hidden:
             why.append("a person in it may be alive")
-        (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"why": why} if why else {})))
+        (rel_bad if why else rel_ok).append(dict(id=r["id"], kind=r["kind"], a=r["a"], b=r["b"], **({"inferred": guess[r["id"]]} if r["id"] in guess else {}), **({"why": why} if why else {})))
     ready, unsure_list, behind = [], [], {}
     for p in people:
         why = date_conflicts(p) + conflicting.get(p["id"], [])
@@ -1131,7 +1316,7 @@ def assess(db):
     unsure_ids = {p["id"] for p in unsure_list}
     rel_bad.extend(dict(r, why=["one or both people are not publication-ready"]) for r in rel_ok if r["a"] in unsure_ids or r["b"] in unsure_ids)
     rel_ok = [r for r in rel_ok if r["a"] not in unsure_ids and r["b"] not in unsure_ids]
-    return dict(ready=ready, unsure=unsure_list, rel_ok=rel_ok, rel_bad=rel_bad, supported=supported, support=behind)
+    return dict(ready=ready, unsure=unsure_list, rel_ok=rel_ok, rel_bad=rel_bad, supported=supported, support=behind, guess=guess)
 
 
 def cmd_publish_check(book, a):
@@ -1849,7 +2034,7 @@ def cmd_restore(book, a):
                 db.execute("INSERT INTO visit(source,question,host,method,at) VALUES(?,?,?,?,?)", v)
         db.executemany("UPDATE source SET light='red' WHERE url=?", [(u,) for u in reds])
         db.execute("UPDATE source SET confirmed=NULL")
-        db.execute("DELETE FROM setting WHERE key IN('mode','forbidden_sites')")
+        db.execute("DELETE FROM setting WHERE key IN('mode','forbidden_sites','new_sources')")
     return dict(message="Expert mode and its confirmations are off again; blocks stay.", restored=name, safety_copy=os.path.basename(safety))
 
 
@@ -2036,6 +2221,43 @@ def cmd_family(book, a):
         return dict(relations=rel, person=show(a.id), parents=[show(i) for i in par], partners=[show(i) for i in sp], children=[show(i) for i in kids][:20], siblings=[show(i) for i in sib][:20])
 
 
+def cmd_weak_links(book, a):
+    """Which unproven parent links carry the most ancestors: prove these first."""
+    with book.read() as db:
+        row(db, "person", a.id)
+        sure = assess(db)["supported"]
+        people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
+        up = {}
+        for r in db.execute("SELECT * FROM relation WHERE kind='parent' AND refuted IS NULL ORDER BY id"):
+            if people[r["a"]]["refuted"] is None:
+                up.setdefault(r["b"], []).append(r)
+        guess = {r["relation"]: r["reason"] for r in db.execute("SELECT * FROM inferred")} if has_table(db, "inferred") else {}
+    def above(pid):
+        seen, todo = set(), [pid]
+        while todo:
+            x = todo.pop()
+            if x not in seen:
+                seen.add(x)
+                todo += [r["a"] for r in up.get(x, [])]
+        return seen
+    out, safe, todo, done = [], 0, [(a.id, True)], set()
+    while todo:                                     # firm = every link down to the starting person is supported
+        pid, firm = todo.pop(0)
+        if (pid, firm) in done or (pid, True) in done:
+            continue
+        done.add((pid, firm))
+        safe += firm and pid != a.id
+        for r in up.get(pid, []):
+            ok = r["id"] in sure and r["id"] not in guess
+            if firm and not ok:
+                out.append(dict(relation=r["id"], parent=seen_person(people[r["a"]]), child=seen_person(people[pid]), carries=len(above(r["a"])),
+                                **({"inferred": guess[r["id"]]} if r["id"] in guess else {})))
+            todo.append((r["a"], firm and ok))
+    out.sort(key=lambda x: -x["carries"])
+    return dict(total=len(above(a.id)) - 1, supported_all_the_way=safe, weak_links=out[:20], total_weak=len(out),
+                message="Work from the top: proving one of these links makes everything behind it countable. carries = this parent and all known ancestors above.")
+
+
 def cmd_ancestors(book, a):
     """The known ancestors of one person, numbered (father 2n, mother 2n+1), and where the tree still ends."""
     need(1 <= a.generations <= 20, "BAD_VALUE", "generations: 1 to 20")
@@ -2043,6 +2265,7 @@ def cmd_ancestors(book, a):
         row(db, "person", a.id)
         found = assess(db)
         sure = found["supported"]
+        guess = {r["relation"] for r in db.execute("SELECT relation FROM inferred")} if has_table(db, "inferred") else set()
         people = {p["id"]: p for p in db.execute("SELECT * FROM person")}
         up = {}
         for r in db.execute("SELECT * FROM relation WHERE kind='parent' AND refuted IS NULL ORDER BY id"):
@@ -2058,7 +2281,7 @@ def cmd_ancestors(book, a):
             p, links = people[pid], up.get(pid, [])
             entry = dict(number=n, generation=g, **seen_person(p))
             if rel is not None:
-                entry["link"] = "supported" if rel in sure else "unproven"
+                entry["link"] = "unproven" if rel not in sure else "inferred" if rel in guess else "supported"
             slots = {}
             for r in sorted(links, key=lambda r: (r["id"] not in sure, r["id"])):       # proven parents first
                 sex = 1 if is_woman(people[r["a"]]) else 0 if norm(people[r["a"]]["sex"]) in ("m", "male", "mann", "man", "männlich") else None
@@ -2217,6 +2440,9 @@ def cmd_gedcom_export(book, a):
         why = ([] if i in living else doubt.get(i, [])) + weak.get(i, [])       # an unproven link is marked for living people too
         if why:
             out += ged_line(1, "NOTE", "NOT PROVEN: " + "; ".join(why))
+        for r in links:
+            if r["kind"] == "parent" and r["b"] == i and r["id"] in found["guess"] and not living & {i, r["a"]}:
+                out += ged_line(1, "NOTE", f"CONCLUDED, not named in the record: link to {people[r['a']]['name']}. {found['guess'][r['id']]}")
         out += [f"1 {tag} @F{n}@" for tag, n in member.get(i, [])]
     for k, f in fams.items():
         out.append(f"0 @F{number[k]}@ FAM")
@@ -2326,6 +2552,8 @@ def parser():
     cmd("status", cmd_status)
     cmd("setting", cmd_setting, A("key", nargs="?"), A("value", nargs="?"), yes)
     cmd("setup-standard", cmd_setup_standard, yes)
+    cmd("preflight", cmd_preflight, A("--sources", type=int, nargs="+"))
+    cmd("merge", cmd_merge, A("folder"))
     cmd("session", cmd_session)
     cmd("person-add", cmd_person_add, R("--name"), R("--origin"), A("--surname"), A("--sex"), A("--birth"), A("--birth-place"), A("--death"), A("--death-place"), A("--deceased", action="store_true"), A("--note"), yes)
     cmd("person-set", cmd_person_set, A("id", **num), R("--field", choices=PERSON_FIELDS), R("--value"), R("--reason"), yes)
@@ -2333,6 +2561,7 @@ def parser():
     cmd("relate", cmd_relate, A("kind", choices=("parent", "spouse")), A("a", **num), A("b", **num), R("--origin"), A("--date", help="marriage date"), A("--place", help="marriage place"), help="parent A B: A is the parent of B; spouse A B")
     cmd("family", cmd_family, A("id", **num))
     cmd("ancestors", cmd_ancestors, A("id", **num), A("--generations", type=int, default=5))
+    cmd("weak-links", cmd_weak_links, A("id", **num))
     cmd("refute", cmd_refute, A("table", choices=("person", "relation", "search")), A("id", **num), R("--reason"), A("--undo", action="store_true"))
     cmd("question-add", cmd_question_add, R("--person", **num), R("--text"))
     cmd("question-close", cmd_question_close, A("id", **num), R("--answer"))
@@ -2348,8 +2577,8 @@ def parser():
     cmd("source-howto", cmd_source_howto, A("source", **num), R("--text"))
     cmd("source-light", cmd_source_light, A("id", **num), A("light", choices=LIGHTS), A("--evidence"), yes, *extra)
     cmd("source-useful", cmd_source_useful, A("id", **num), A("value", choices=("yes", "no")), R("--reason"))
-    cmd("source-confirm", cmd_source_confirm, A("id", **num), yes)
-    cmd("source-allow", cmd_source_allow, A("id", **num), yes)
+    cmd("source-confirm", cmd_source_confirm, A("id", type=int, nargs="+"), yes)
+    cmd("source-allow", cmd_source_allow, A("id", type=int, nargs="+"), yes)
     cmd("source-revoke", cmd_source_revoke, A("id", **num))
     cmd("source-list", cmd_source_list, A("query", nargs="?"))
     cmd("gate", cmd_gate, R("--source", **num), R("--question", **num), R("--method", choices=("api", "browser", "computer")), A("--pages", type=int, default=1), A("--browser", choices=BROWSERS))
@@ -2363,7 +2592,7 @@ def parser():
     cmd("publish-check", cmd_publish_check, A("--person", **num))
     cmd("clarify", cmd_clarify)
     cmd("clarify-answer", cmd_clarify_answer, A("key"), A("--reading"), A("--field", choices=TREE_FIELDS), A("--value"), A("--leave", action="store_true"), A("--reason"), yes)
-    cmd("relation-proof", cmd_relation_proof, A("id", **num), R("--search", **num), yes, help="relation ID: the find that shows it")
+    cmd("relation-proof", cmd_relation_proof, A("id", **num), R("--search", **num), A("--inferred", metavar="REASON", help="the record does not name this relationship itself; why it still follows"), yes, help="relation ID: the find that shows it")
     cmd("originals", cmd_originals)
     cmd("book-add", cmd_book_add, R("--place"), A("--faith"), A("--record"), A("--years"), A("--volume", help="stable archive volume or signature"), A("--state", choices=BOOK_STATES, default="open"), A("--missing"), A("--link"), A("--search", **num))
     cmd("book-set", cmd_book_set, A("id", **num), R("--field", choices=("place", "faith", "record", "years", "missing", "volume")), R("--value"), R("--reason"))

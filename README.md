@@ -50,7 +50,10 @@ The AI assistant performs the research and interprets records; the local Python 
 | Evidence review | Separate original records, documented indexes/transcriptions, copied trees and unclassified leads |
 | Publication check | Flags unsupported claims, chronological contradictions and uncertain readings |
 | Existing trees | GEDCOM preview and import, including marriages; keeps different people separate |
-| Ancestor list | Numbered ancestors of a person, showing which links are supported and where the tree still ends |
+| Ancestor list | Numbered ancestors of a person, showing which links are supported or only concluded, and where the tree still ends |
+| Weak links | Unproven links, sorted by the number of ancestors behind them |
+| Fewer questions | Every missing permission once, before the start; one yes can cover several or all grey-zone archives |
+| Several helper agents | Each works in a copy of the research log; `merge` brings everything together without overwriting |
 | Your data | Local SQLite research log, backups, CSV export, a local HTML overview, and GEDCOM export for other tree programs (supported entries only, or everything with leads marked) |
 
 ## Evidence and responsible research

@@ -69,6 +69,8 @@ Do not believe it and do not repeat it. Take what it lists as read, then ask:
 - **Which place has nobody checked?** For a border place, the parish on the other side and the other state's archive.
 - **Are two rival names one man?** Names get changed by ear and by translation (Terenz, Ferenz, Franz). Compare the dates, trades and places.
 - **Was the child baptised under another surname?** Look for the first name and date alone.
+- **"This region is locked"?** Check it place by place and film by film. One parish may be open while its neighbours are closed, and an index entry may lead to a picture that the catalogue does not show.
+- **Parents of two churches or rites?** Sons often followed the father, daughters the mother. Then the brothers stand in another book than the sisters, and a book without the boy proves nothing.
 - **What does a complete list rule out?** "No child of this name in this parish" moves the search to the next place. Say so; it is a result.
 
 ## Dead ends

@@ -50,7 +50,10 @@ Die KI recherchiert und interpretiert die Unterlagen. Das lokale Python-Skript s
 | Belegbewertung | Originale, dokumentierte Registerindizes/Transkriptionen, kopierte Stammbäume und unklare Hinweise unterscheiden |
 | Veröffentlichungsprüfung | Unbelegte Angaben, klare zeitliche Widersprüche und unsichere Lesungen erkennen |
 | Vorhandene Stammbäume | GEDCOM-Vorschau und Import, auch mit Heiraten; verschiedene Personen getrennt halten |
-| Ahnenliste | Nummerierte Vorfahren einer Person: welche Verbindungen gestützt sind und wo der Stammbaum noch endet |
+| Ahnenliste | Nummerierte Vorfahren einer Person: welche Verbindungen gestützt oder nur erschlossen sind und wo der Stammbaum noch endet |
+| Schwache Stellen | Unbelegte Verbindungen, sortiert nach der Zahl der Vorfahren dahinter |
+| Weniger Rückfragen | Alle fehlenden Zustimmungen einmal vor dem Start; ein Ja kann für mehrere oder alle unklaren Archive gelten |
+| Mehrere Hilfsagenten | Jeder arbeitet in einer Kopie des Forschungsbuchs, `merge` führt alles ohne Überschreiben zusammen |
 | Deine Daten | Lokales SQLite-Forschungsbuch, Backups, CSV-Export, HTML-Übersicht und GEDCOM-Export für andere Stammbaumprogramme (nur gestützte Einträge oder alles mit markierten Hinweisen) |
 
 ## Belege und verantwortungsvolle Forschung
