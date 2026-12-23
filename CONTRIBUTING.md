@@ -1,5 +1,7 @@
 # Contributing to Ancestor Helper
 
+**English** · [Deutsch](CONTRIBUTING.de.md) · [Overview](README.md)
+
 Thanks for helping improve an open-source genealogy research companion.
 
 ## First steps

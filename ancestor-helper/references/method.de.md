@@ -70,6 +70,8 @@ Glaube es nicht ungeprüft und wiederhole es nicht einfach. Übernimm die als ge
 - **Welcher Ort wurde noch nicht geprüft?** Bei einem Grenzort: die Pfarrei auf der anderen Seite und das Archiv des anderen Staates.
 - **Sind zwei konkurrierende Namen dieselbe Person?** Namen werden nach Gehör und durch Übersetzung verändert (Terenz, Ferenz, Franz). Vergleiche Daten, Berufe und Orte.
 - **Wurde das Kind unter anderem Nachnamen getauft?** Suche allein nach Vorname und Datum.
+- **„Diese Gegend ist gesperrt“?** Prüfe es Ort für Ort und Film für Film. Eine Pfarrei kann offen sein, während die Nachbarn gesperrt sind, und ein Indexeintrag führt manchmal zu einem Bild, das der Katalog nicht zeigt.
+- **Eltern aus zwei Konfessionen oder Riten?** Söhne folgten oft dem Vater, Töchter der Mutter. Dann stehen die Brüder in einem anderen Buch als die Schwestern, und ein Buch ohne den Jungen beweist nichts.
 - **Was schließt eine vollständige Liste aus?** „Kein Kind dieses Namens in dieser Pfarrei“ verlagert die Suche in den nächsten Ort. Sage es; auch das ist ein Ergebnis.
 
 ## Sackgassen

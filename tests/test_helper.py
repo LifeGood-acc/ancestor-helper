@@ -1875,5 +1875,261 @@ class Version060(Base):
         self.assertEqual(self.run_("family", b)["relations"][0]["married"], "1870")
 
 
+class LessAsking(Base):
+    """0.7.0: ask once before a long search, no invented limits, take over the work of helper agents."""
+    def red(self, url="https://www.ancestry.de/"):
+        return self.run_("source-add", "--name", "R", "--url", url)["id"]
+
+    def copy(self, name="w"):
+        import shutil
+        there = os.path.join(self.t.name, name)
+        shutil.copytree(self.dir, there)
+        return there
+
+    def there(self, folder, *a, ok=True):
+        mine, self.dir = self.dir, folder
+        try:
+            return self.run_(*a, ok=ok)
+        finally:
+            self.dir = mine
+
+    def picture(self, tail=b"x"):
+        f = os.path.join(self.t.name, f"p{len(tail)}.jpg")
+        Path(f).write_bytes(b"\xff\xd8\xff" + tail)
+        return f
+
+    def test_preflight_lists_everything_at_once(self):
+        y, r = self.yellow(), self.red()
+        u = self.run_("source-add", "--name", "U", "--url", "https://new.example/")["id"]
+        o = self.run_("preflight")
+        self.assertFalse(o["start_now"])
+        self.assertEqual([e["id"] for e in o["ask_user"]], [y])
+        self.assertIn(r, [e["id"] for e in o["left_to_user"]])          # the user never wanted to decide about such sites: not raised again
+        self.assertIn(u, [e["id"] for e in o["look_up"]])
+        self.run_("setting", "forbidden_sites", "ask", "--user-said-yes")
+        o = self.run_("preflight", "--sources", y, r)
+        self.assertEqual([e["id"] for e in o["ask_user"]], [y, r])
+        self.assertIn("closed for good", o["ask_user"][1]["why"])
+        self.run_("setting", "mode", "expert", "--user-said-yes")
+        self.run_("source-confirm", y, "--user-said-yes")
+        self.run_("source-allow", r, "--user-said-yes")
+        self.assertTrue(self.run_("preflight", "--sources", y, r)["start_now"])
+
+    def test_preflight_shows_the_only_limits(self):
+        q, y = self.case(), self.yellow()
+        self.expert(y)
+        self.run_("setting", "pages_per_day", "none", "--user-said-yes")
+        self.assertEqual(self.run_("gate", "--source", y, "--question", q, "--method", "browser", "--pages", 400)["pages"], 400)
+        o = self.run_("preflight")
+        self.assertEqual(o["limits"]["pages_per_day"], "none")
+        self.assertEqual(o["pages_read"]["archive.example"], {"today": 400, "total": 400})
+        self.assertIn("Never invent another", o["message"])
+
+    def test_one_yes_for_several_sources(self):
+        a, b = self.yellow(), self.yellow("https://second.example/")
+        self.assertEqual(self.code("source-confirm", a, b), "ASK_USER")
+        self.assertEqual(self.run_("source-confirm", a, b, "--user-said-yes")["ids"], [a, b])
+        r = self.red()
+        self.assertEqual(self.code("source-confirm", a, r, "--user-said-yes"), "NOT_YELLOW")        # never slips in with the others
+
+    def test_new_sources_all(self):
+        q = self.case()
+        self.assertEqual(self.code("setting", "new_sources", "all"), "ASK_USER")
+        self.run_("setting", "new_sources", "all", "--user-said-yes")
+        late = self.yellow("https://found-later.example/")
+        self.assertTrue(self.gate(late, q)["ok"])
+        self.later(days=40)
+        self.assertTrue(self.gate(late, q)["ok"])                       # no second round of questions after 30 days
+        self.assertEqual(self.gate(self.red(), q)["code"], "RED")       # sites that forbid programs are a decision of their own
+        self.run_("setting", "new_sources", "ask")
+        self.assertEqual(self.gate(self.yellow("https://third.example/"), q)["code"], "CONFIRM")
+
+    def test_blocks_still_count_with_new_sources_all(self):
+        q = self.case()
+        self.run_("setting", "new_sources", "all", "--user-said-yes")
+        y = self.yellow()
+        self.run_("blocked", "--source", y, "--kind", "ban")
+        self.assertEqual(self.gate(y, q)["code"], "RED")
+
+    def test_merge_takes_over_work(self):
+        q, y = self.case(), self.yellow()
+        self.expert(y)
+        w = self.copy()
+        self.later(minutes=5)
+        self.there(w, "gate", "--source", y, "--question", q, "--method", "browser", "--pages", 3)
+        n = self.there(w, "person-add", "--name", "Karl Neu", "--origin", "baptism 1850", "--birth", "1820")["id"]
+        self.there(w, "relate", "parent", n, 1, "--origin", "baptism 1850")
+        nq = self.there(w, "question-add", "--person", n, "--text", "parents of Karl?")["id"]
+        s2 = self.there(w, "source-add", "--name", "Z", "--url", "https://z.example/", "--light", "yellow", "--evidence", "terms not readable", "--user-said-yes")["id"]
+        f = self.there(w, "log", "--question", nq, "--source", s2, "--result", "found", "--seen", "original", "--image", self.picture(), "--link", "https://z.example/1", "--place", "Dorf", "--record", "births", "--years", "1820")["id"]
+        self.there(w, "log", "--question", q, "--source", y, "--result", "not_found", "--years", "1851")
+        self.there(w, "source-howto", y, "--text", "pages count from the left")
+        self.there(w, "hypothesis-add", "--question", nq, "--text", "Hypothesis: from Stadt")
+        self.later(minutes=5)
+        self.run_("person-add", "--name", "Someone Else", "--origin", "user", "--birth", "1800")       # this book went on meanwhile: same numbers, other people
+        o = self.run_("merge", w)
+        self.assertEqual({k: v for k, v in o["new"].items() if v}, dict(person=1, relation=1, question=1, source=1, search=2, book=1, howto=1, hypothesis=1))
+        self.assertEqual(o["images"], 1)
+        fam = self.run_("family", 1)
+        self.assertEqual(fam["parents"][0]["name"], "Karl Neu")
+        self.assertEqual([x["name"] for x in self.run_("source-list", "z.example")["sources"] if x["confirmed"] and x["name"] == "Z"], [])      # the yes is given here, not in a copy
+        self.assertEqual(self.run_("status")["originals_to_read"]["total"], 1)       # an agent's reading stays a lead
+        self.assertEqual(self.run_("preflight")["pages_read"]["archive.example"]["total"], 3)
+        again = self.run_("merge", w)
+        self.assertFalse(any(again["new"].values()), again)
+
+    def test_merge_two_agents_and_corrections(self):
+        q, y = self.case(), self.yellow()
+        a, b = self.copy("w1"), self.copy("w2")
+        for w, name in ((a, "Eva Eins"), (b, "Max Zwei")):               # both copies hand out number 2 in the same second
+            self.there(w, "person-add", "--name", name, "--origin", "book", "--birth", "1820")
+        self.there(a, "person-set", 1, "--field", "name", "--value", "Anna Musterin", "--reason", "record says so")
+        o = self.run_("merge", a)
+        self.assertEqual(o["corrected_in_copy"][0]["field"], "name")
+        self.run_("merge", b)
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        names = [r[0] for r in db.execute("SELECT name FROM person ORDER BY name")]
+        db.close()
+        self.assertEqual(names, ["Anna Muster", "Eva Eins", "Max Zwei"])
+
+    def test_merge_keeps_namesakes_apart(self):
+        f = os.path.join(self.t.name, "t.ged")                          # father and son of the same name, saved in the same second
+        Path(f).write_text("0 HEAD\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME Hans /Meier/\n1 BIRT\n2 DATE 1780\n0 @I2@ INDI\n1 NAME Hans /Meier/\n1 BIRT\n2 DATE 1750\n"
+                           "0 @F1@ FAM\n1 HUSB @I2@\n1 CHIL @I1@\n0 TRLR\n", encoding="utf-8")
+        self.run_("gedcom", f, "--save")
+        w = self.copy()
+        n = self.there(w, "person-add", "--name", "Hans Meier", "--origin", "book", "--birth", "1720")["id"]
+        self.there(w, "relate", "parent", n, 2, "--origin", "book")
+        o = self.run_("merge", w)
+        self.assertEqual((o["new"]["person"], o["new"]["relation"]), (1, 1))
+        self.assertEqual([x.get("birth") for x in self.run_("ancestors", 1)["ancestors"]], ["1780", "1750", "1720"])
+
+    def test_merge_same_folder_used_again(self):
+        import shutil
+        self.case()
+        w = self.copy()
+        self.there(w, "person-add", "--name", "Eins", "--origin", "o", "--birth", "1800")
+        self.run_("person-add", "--name", "Haupt", "--origin", "user", "--birth", "1800")
+        self.run_("merge", w)
+        shutil.rmtree(w)
+        w = self.copy()                                                 # number 2 is somebody else in this second copy
+        self.there(w, "relate", "parent", 2, 1, "--origin", "o")
+        self.run_("merge", w)
+        self.assertEqual([x["name"] for x in self.run_("family", 1)["parents"]], ["Haupt"])
+
+    def test_merge_after_a_second_correction(self):
+        self.case()
+        w = self.copy()
+        n = self.there(w, "person-add", "--name", "Karl Alt", "--origin", "o", "--birth", "1800")["id"]
+        for name in ("Karl Neu", "Karl Neuer"):
+            self.there(w, "person-set", n, "--field", "name", "--value", name, "--reason", "read again")
+            o = self.run_("merge", w)
+        self.assertEqual(o["new"]["person"], 0)
+        self.assertEqual([(x["field"], x["value"]) for x in o["corrected_in_copy"]], [("name", "Karl Neuer")])
+
+    def test_merge_two_agents_contradict(self):
+        self.case()
+        p = self.run_("person-add", "--name", "Eva", "--origin", "o", "--birth", "1850")["id"]
+        a, b = self.copy("w1"), self.copy("w2")
+        self.there(a, "relate", "parent", 1, p, "--origin", "o")
+        self.there(b, "relate", "parent", p, 1, "--origin", "o")
+        self.run_("merge", a)
+        o = self.run_("merge", b)
+        self.assertIn("own ancestor", o["notes"][0])                    # the rest is still taken over
+        self.assertEqual(o["new"]["relation"], 0)
+
+    def test_merge_shows_records_read_for_old_finds(self):
+        q, y = self.case(), self.yellow()
+        s = self.run_("log", "--question", q, "--source", y, "--result", "found", "--seen", "index", "--index-kind", "register", "--link", "https://archive.example/1")["id"]
+        w = self.copy()
+        self.there(w, "original", s, "--image", self.picture(), "--read-by", "agent")
+        self.there(w, "question-close", q, "--answer", "Karl and Eva", ok=None)
+        o = self.run_("merge", w)["originals_in_copy"]
+        self.assertEqual([x["id"] for x in o], [s])
+        self.assertTrue(os.path.isfile(o[0]["image"]))
+        self.run_("original", s, "--image", o[0]["image"])
+        self.assertNotIn("originals_in_copy", self.run_("merge", w))
+
+    def test_merge_takes_over_a_ban_but_not_a_lifted_one(self):
+        q, y = self.case(), self.yellow()
+        self.expert(y)
+        self.run_("blocked", "--source", y, "--kind", "403")
+        w = self.copy()
+        self.later(minutes=5)
+        self.run_("unblock", "--source", y, "--reason", "login had ended", "--user-said-yes")
+        self.run_("merge", w)
+        self.assertTrue(self.gate(y, q)["ok"])                          # known and lifted here
+        self.there(w, "unblock", "--source", y, "--reason", "x", "--user-said-yes")
+        self.there(w, "blocked", "--source", y, "--kind", "ban")
+        self.assertIn("archive.example", self.run_("merge", w)["notes"][0])
+        self.assertEqual(self.gate(y, q)["code"], "RED")
+
+    def test_revoke_counts_with_new_sources_all(self):
+        q = self.case()
+        self.run_("setting", "new_sources", "all", "--user-said-yes")
+        y = self.yellow()
+        self.run_("source-revoke", y)
+        self.assertEqual(self.gate(y, q)["code"], "CONFIRM")
+        self.assertEqual([e["id"] for e in self.run_("preflight")["ask_user"]], [y])
+        self.run_("source-confirm", y, "--user-said-yes")
+        self.assertTrue(self.gate(y, q)["ok"])
+
+    def test_preflight_knows_what_only_the_user_can_settle(self):
+        self.assertFalse(self.run_("preflight")["start_now"] and self.run_("setting")["settings"]["setup"] != "done")
+        self.case()
+        y = self.yellow()
+        self.expert(y)
+        self.assertTrue(self.run_("preflight", "--sources", y)["start_now"])
+        self.run_("blocked", "--source", y, "--kind", "403")
+        self.assertIn("unblock", self.run_("preflight", "--sources", y)["ask_user"][0]["then"])
+        self.run_("unblock", "--source", y, "--reason", "x", "--user-said-yes")
+        self.run_("blocked", "--source", y, "--kind", "captcha")
+        self.assertIn("captcha", self.run_("preflight", "--sources", y)["ask_user"][0]["why"])
+        p = self.run_("person-add", "--name", "Lia Lebt", "--origin", "x", "--birth", "1990")["id"]
+        self.run_("question-add", "--person", p, "--text", "parents?")
+        self.assertEqual([x["id"] for x in self.run_("preflight")["not_released"]], [p])
+
+    def test_merge_refuses_itself_and_rubbish(self):
+        self.assertEqual(self.code("merge", self.dir), "SAME_BOOK")
+        self.assertEqual(self.code("merge", os.path.join(self.t.name, "nothing")), "NO_BOOK")
+        bad = os.path.join(self.t.name, "bad.db")
+        Path(bad).write_text("no book")
+        self.assertEqual(self.code("merge", bad), "BAD_BACKUP")
+
+    def test_merge_does_not_release_the_living(self):
+        w = self.copy()
+        p = self.there(w, "person-add", "--name", "Lia Lebt", "--origin", "x", "--birth", "1990")["id"]
+        self.there(w, "release", p, "--reason", "only clue", "--user-said-yes")
+        self.run_("merge", w)
+        q = self.run_("question-add", "--person", p, "--text", "parents?")["id"]
+        y = self.yellow()
+        self.expert(y)
+        self.assertEqual(self.gate(y, q)["code"], "LIVING")
+
+    def test_weak_links_most_important_first(self):
+        p = [self.run_("person-add", "--name", f"P{i}", "--origin", "told by user", "--birth", str(1900 - 30 * i))["id"] for i in range(5)]
+        self.run_("relate", "parent", p[1], p[0], "--origin", "told by user")
+        self.run_("relate", "parent", p[2], p[1], "--origin", "someone's tree")
+        self.run_("relate", "parent", p[3], p[2], "--origin", "told by user")
+        lone = self.run_("person-add", "--name", "Q", "--origin", "told by user", "--birth", "1870")["id"]
+        self.run_("relate", "parent", lone, p[0], "--origin", "someone's tree")
+        o = self.run_("weak-links", p[0])
+        self.assertEqual([(x["parent"]["name"], x["carries"]) for x in o["weak_links"]], [("P2", 2), ("Q", 1)])
+        self.assertEqual((o["total"], o["supported_all_the_way"]), (4, 1))
+
+    def test_inferred_relation_is_marked(self):
+        q, y = self.case(), self.yellow()
+        f = self.run_("person-add", "--name", "Karl Muster", "--origin", "told by user", "--birth", "1820")["id"]
+        rel = self.run_("relate", "parent", f, 1, "--origin", "death record 1890")["id"]
+        s = self.run_("log", "--question", q, "--source", y, "--result", "found", "--seen", "original", "--image", self.picture(), "--link", "https://archive.example/9")["id"]
+        self.run_("relation-proof", rel, "--search", s, "--inferred", "reported by the granddaughter, no name given")
+        link = lambda: [x["link"] for x in self.run_("ancestors", 1)["ancestors"] if x["number"] == 2]
+        self.assertEqual(link(), ["inferred"])
+        self.assertIn("granddaughter", self.run_("weak-links", 1)["weak_links"][0]["inferred"])
+        self.assertIn("CONCLUDED, not named in the record", Path(self.run_("gedcom-export", "--all")["file"]).read_text(encoding="utf-8"))
+        self.run_("relation-proof", rel, "--search", s)
+        self.assertEqual(link(), ["supported"])
+
+
 if __name__ == "__main__":
     unittest.main()
