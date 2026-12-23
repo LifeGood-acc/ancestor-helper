@@ -1,5 +1,7 @@
 # Installing Ancestor Helper (for AI assistants)
 
+**English** · [Deutsch](INSTALL.de.md) · [Overview](README.md)
+
 The user gave you this repository and asked you to install or update it. Answer in the user's language.
 
 1. **No durable file access?** Nothing can be installed persistently. Follow the text below the line in [try-it.md](ancestor-helper/references/try-it.md) instead.
