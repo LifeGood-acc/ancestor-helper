@@ -218,8 +218,10 @@ def infer(db):
     for r in db.execute("SELECT id,birth,death FROM person WHERE refuted IS NULL"):
         people[r["id"]], died[r["id"]] = year_max(r["birth"]), year_max(r["death"])
     events, everybody = {}, {p["id"]: p for p in db.execute("SELECT * FROM person")}
-    for e in db.execute("SELECT e.* FROM event e JOIN search s ON s.id=e.search WHERE e.refuted IS NULL AND s.refuted IS NULL AND s.result='found' ORDER BY e.id"):
-        if e["person"] not in people:       # marked as wrong: says nothing about the relatives any more
+    counts = db.execute("SELECT * FROM event WHERE refuted IS NULL ORDER BY id").fetchall()
+    good = {f["id"] for f in finds(db) if good_find(f)} if counts else ()
+    for e in counts:
+        if e["search"] not in good or e["person"] not in people:        # the find or the person turned out wrong: says nothing about the relatives any more
             continue
         y = year_max(e["date"]) - EVENTS[e["kind"]]
         if event_fits(everybody[e["person"]], y) and y < events.get(e["person"], (9999,))[0]:
@@ -1595,6 +1597,7 @@ def cmd_clarify_answer(book, a):
             db.execute("DELETE FROM parked WHERE key=?", (a.key,))
             change(db, "search", rid, "note", short(reading), "user read it: " + (a.reason or "clarified"))
             db.execute("INSERT OR REPLACE INTO reader(search,by,at) VALUES(?,'user',?)", (rid, now().isoformat()))
+            infer(db)
             return dict(key=a.key, note=reading, message="Saved as read by the user. Now 'confirm' it if the user agrees that it is a find.")
         if kind == "person":
             need(a.field in TREE_FIELDS and (a.value or "").strip(), "BAD_VALUE", f"--field one of {', '.join(TREE_FIELDS)} and --value.")
@@ -1938,6 +1941,7 @@ def cmd_original(book, a):
                 db.execute("DELETE FROM reader WHERE search=?", (a.id,))
             else:
                 db.execute("INSERT OR REPLACE INTO reader(search,by,at) VALUES(?,?,?)", (a.id, a.read_by, now().isoformat()))
+        infer(db)                       # an event may rest on this find
         level = next(f["level"] for f in finds(db) if f["id"] == a.id)
     return dict(id=a.id, level=level)
 

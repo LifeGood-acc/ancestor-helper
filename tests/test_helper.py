@@ -2595,6 +2595,23 @@ class LongDead(Base):
         self.run_("refute", "person", p, "--reason", "x", "--undo")
         self.assertFalse(self.run_("family", kid)["person"]["maybe_living"])
 
+    def test_event_counts_only_as_long_as_its_find_is_good(self):
+        p, kid = self.person("Eva")["id"], self.person("Kid")["id"]
+        self.run_("relate", "parent", p, kid, "--origin", "x")
+        q = self.run_("question-add", "--person", p, "--text", "x?")["id"]
+        f = self.run_("log", "--question", q, "--source", self.yellow(), "--result", "found", "--link", "https://archive.example/r", "--seen", "index", "--index-kind", "register")["id"]
+        self.run_("person-event", p, "--event", "married", "--date", "1840", "--search", f, "--user-said-yes")
+        living = lambda: [self.run_("family", i)["person"]["maybe_living"] for i in (p, kid)]
+        self.assertEqual(living(), [False, False])
+        self.run_("original", f, "--why", "offline", "--index-kind", "tree")            # it was only a copied tree
+        self.assertEqual(living(), [True, True])
+        self.run_("person-add", "--name", "Other", "--origin", "x"), self.run_("relate", "parent", p, self.person("Kid 2")["id"], "--origin", "x")
+        self.assertEqual(living(), [True, True])
+        self.run_("original", f, "--why", "offline", "--index-kind", "register")
+        self.assertEqual(living(), [False, False])
+        self.run_("clarify-answer", f"search:{f}", "--reading", "married 18[?]0", "--user-said-yes")
+        self.assertEqual(living(), [True, True])
+
     def test_event_fits_an_upper_limit_or_a_range(self):
         for birth, fits in (("bef 1950", True), ("vor dem 4. Juli 1950", True), ("1850-1950", True), ("bet 1850 and 1950", True), ("1850 bis 1950", True), ("1888", True),
                             ("1950", False), ("abt 1950", False), ("1890-1950", False), ("bet 1890 and 1950", False), ("1850 or 1950", False), ("1850 und 1950", False),
