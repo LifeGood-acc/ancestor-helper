@@ -190,11 +190,23 @@ def living_help(p):
             + " One of these would settle it: a birth, a death, or a dated event long ago, for example 'child married 1858' (log the record, then person-event).")
 
 
+def year_min(text):
+    """Earliest year a date text allows. Only a clear 'bef 1950' or '1850-1950' allows more than its latest year; 0 means no lower limit."""
+    years = [int(y) for y in re.findall(r"\d{4}", text or "")]
+    if years and year_max(text) is not None:
+        t = " ".join(text.casefold().split())
+        if len(years) == 1 and re.match(r"[^\W\d_]*", t)[0] in BEFORE:
+            return 0
+        if re.fullmatch(r"(\d{4} ?(-|\u2013|to|bis) ?|(bet|between)\.? \d{4} (and|und) )\d{4}", t):
+            return min(years)
+    return max(years, default=None)
+
+
 def event_fits(p, late):
     """Do the recorded birth and death allow a birth in this year or earlier? Also dates that are no upper limit: 'nach 1960' speaks against 1834."""
     for text, most in ((p["birth"], late), (p["death"], late + 120)):
-        years = [int(y) for y in re.findall(r"\d{4}", text or "")]
-        if re.search(r"\d", text or "") and (not years or max(years) > most):
+        first = year_min(text)
+        if re.search(r"\d", text or "") and (first is None or first > most):
             return False
     return True
 
@@ -206,6 +218,8 @@ def infer(db):
         people[r["id"]], died[r["id"]] = year_max(r["birth"]), year_max(r["death"])
     events, everybody = {}, {p["id"]: p for p in db.execute("SELECT * FROM person")}
     for e in db.execute("SELECT e.* FROM event e JOIN search s ON s.id=e.search WHERE e.refuted IS NULL AND s.refuted IS NULL AND s.result='found' ORDER BY e.id"):
+        if e["person"] not in people:       # marked as wrong: says nothing about the relatives any more
+            continue
         y = year_max(e["date"]) - EVENTS[e["kind"]]
         if event_fits(everybody[e["person"]], y) and y < events.get(e["person"], (9999,))[0]:
             events[e["person"]] = y, f"{e['kind']} {e['date']} (event {e['id']}, search {e['search']})"

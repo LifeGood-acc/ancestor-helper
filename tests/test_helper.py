@@ -2505,6 +2505,28 @@ class LongDead(Base):
         self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
         self.assertEqual(self.run_(*ev, "--user-said-yes")["now_dead"], ["Kid"])
 
+    def test_event_of_a_refuted_person_counts_no_longer(self):
+        p, kid = self.person("Eva")["id"], self.person("Kid")["id"]
+        self.run_("relate", "parent", p, kid, "--origin", "x")
+        self.run_("person-event", p, "--event", "married", "--date", "1840", "--search", self.find_(p), "--user-said-yes")
+        self.assertFalse(self.run_("family", kid)["person"]["maybe_living"])
+        self.run_("refute", "person", p, "--reason", "wrong Eva")
+        self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
+        self.run_("refute", "person", p, "--reason", "x", "--undo")
+        self.assertFalse(self.run_("family", kid)["person"]["maybe_living"])
+
+    def test_event_fits_an_upper_limit_or_a_range(self):
+        for birth, fits in (("bef 1950", True), ("vor dem 4. Juli 1950", True), ("1850-1950", True), ("bet 1850 and 1950", True), ("1850 bis 1950", True), ("1888", True),
+                            ("1950", False), ("abt 1950", False), ("1890-1950", False), ("bet 1890 and 1950", False), ("1850 or 1950", False), ("1850 und 1950", False),
+                            ("nach 1950", False), ("nicht vor 1950", False), ("vor 1850 or 1950", False), ("vor oder nach 1950", False), ("1950er", False)):
+            self.assertEqual(H.event_fits({"birth": birth, "death": None}, 1888), fits, birth)
+        for death, fits in (("bef 2020", True), ("1900-2020", True), ("2015", False), ("nach 2015", False)):
+            self.assertEqual(H.event_fits({"birth": None, "death": death}, 1888), fits, death)
+        p = self.person("Eva", "--birth", "bef 1950")["id"]
+        ev = ("person-event", p, "--event", "married", "--date", "1900", "--search", self.find_(p))
+        self.assertEqual(self.code(*ev), "ASK_USER")                    # it fits, but the user still says that this person is dead
+        self.assertEqual(self.run_(*ev, "--user-said-yes")["latest_birth"], 1888)
+
     def test_event_of_a_copy_is_not_taken_over(self):
         import shutil
         p = self.person()["id"]
