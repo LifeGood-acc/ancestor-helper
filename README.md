@@ -24,7 +24,7 @@ With standard settings, the assistant follows strong and uncertain leads using s
 
 ## How the local version works
 
-![You ask a question. The AI searches and reads. The script stores data locally.](docs/workflow-en.svg)
+![Who were my great-grandmother’s parents? Give her name and a place or approximate birth year. The AI looks for birth or baptism records and checks the details. The local log keeps sources, conflicting facts and open questions.](docs/workflow-en.svg)
 
 A name in a register is a lead. To check whether the entry belongs to your family, the assistant can compare places, dates and relatives and record conflicting details.
 

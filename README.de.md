@@ -24,7 +24,7 @@ Im Standardmodus verfolgt der Assistent gute und unsichere Hinweise. Er nutzt ei
 
 ## So funktioniert die lokale Version
 
-![Du stellst eine Frage. Die KI sucht und liest. Das Skript speichert lokal.](docs/workflow-de.svg)
+![Wer waren die Eltern meiner Urgroßmutter? Nenne ihren Namen und einen Ort oder ein ungefähres Geburtsjahr. Die KI sucht Geburts- oder Taufeinträge und prüft die Angaben. Quellen, Widersprüche und offene Fragen bleiben im lokalen Forschungsbuch.](docs/workflow-de.svg)
 
 Ein Name im Register ist ein Hinweis. Ob der Eintrag zu deiner Familie gehört, muss geprüft werden. Der Assistent kann dazu Ort, Zeit und Angehörige vergleichen und Widersprüche festhalten.
 
