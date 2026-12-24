@@ -47,13 +47,14 @@ Die KI recherchiert und interpretiert die Unterlagen. Das lokale Python-Skript s
 | Quellensuche | Archive, Register, Zeitungen, Ortschroniken und Zweitschriften |
 | Namen und Orte | Historische Ortsnamen, mehrsprachige Einträge und Schreibvarianten |
 | Forschungsbuch | Personen, Beziehungen, Fragen, Quellen, ergebnislose Suchen und Hypothesen |
+| Nichts doppelt lesen | Warnt vor dem Lesen, wenn Bilder eines Films oder Bandes schon gelesen sind, auch zu einer anderen Frage, und nennt die damals gesuchten Familiennamen; für einen zweiten Blick genügt ein Grund |
 | Belegbewertung | Originale, dokumentierte Registerindizes/Transkriptionen, kopierte Stammbäume und unklare Hinweise unterscheiden |
 | Veröffentlichungsprüfung | Unbelegte Angaben, klare zeitliche Widersprüche und unsichere Lesungen erkennen |
 | Vorhandene Stammbäume | GEDCOM-Vorschau und Import, auch mit Heiraten; verschiedene Personen getrennt halten |
 | Ahnenliste | Nummerierte Vorfahren einer Person: welche Verbindungen gestützt oder nur erschlossen sind und wo der Stammbaum noch endet |
 | Schwache Stellen | Unbelegte Verbindungen, sortiert nach der Zahl der Vorfahren dahinter |
 | Weniger Rückfragen | Alle fehlenden Zustimmungen einmal vor dem Start; ein Ja kann für mehrere oder alle unklaren Archive gelten |
-| Mehrere Hilfsagenten | Jeder arbeitet in einer Kopie des Forschungsbuchs, `merge` führt alles ohne Überschreiben zusammen und zeigt, was zu prüfen ist |
+| Mehrere Hilfsagenten | Jeder arbeitet in einer Kopie des Forschungsbuchs, `merge` führt alles ohne Überschreiben zusammen und zeigt, was zu prüfen ist und welche Bilder doppelt gelesen wurden |
 | Deine Daten | Lokales SQLite-Forschungsbuch, Backups, CSV-Export, HTML-Übersicht und GEDCOM-Export für andere Stammbaumprogramme (nur gestützte Einträge oder alles mit markierten Hinweisen) |
 
 ## Belege und verantwortungsvolle Forschung
@@ -73,6 +74,7 @@ Ein Eintrag zu einer Person belegt nicht automatisch alle ihre Angaben. Prüfe d
 - Er bevorzugt Quellen mit eindeutig erlaubtem Zugriff und respektiert Archivregeln, Zugriffslimits, Anmeldeanforderungen und Sperren.
 - Archive, die Programme weder erlauben noch verbieten, durchsucht er nur nach deinem Ja. Seiten, die Programme verbieten (etwa FamilySearch, Ancestry oder MyHeritage), bekommst du als vorbereitete Links, außer du erlaubst eine Seite ausdrücklich auf eigenes Risiko.
 - Grenzen wie Seiten pro Tag legst du fest. Der Assistent soll keine eigenen erfinden.
+- Wer keine Daten hat, gilt als vielleicht lebend. Der Helfer nennt dann die Angabe, die das klärt; ein belegtes Ereignis wie die Heirat eines Kindes 1858 genügt und bleibt als erschlossen gekennzeichnet.
 - Er sucht nicht nach aktuellen Kontaktdaten, Adressen oder Social-Media-Profilen lebender Personen.
 - Der Nutzer entscheidet über die Forschung zu möglicherweise lebenden Personen im Rahmen erlaubter genealogischer Quellen. Passwörter und Captchas bleiben beim Nutzer.
 - Das Skript prüft lokale Regeln, kann eine KI aber nicht bei jeder Handlung dazu zwingen. Der Assistent bleibt für die Einhaltung der Quellen- und Datenschutzregeln verantwortlich.
