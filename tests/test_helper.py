@@ -2505,6 +2505,40 @@ class LongDead(Base):
         self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
         self.assertEqual(self.run_(*ev, "--user-said-yes")["now_dead"], ["Kid"])
 
+    def test_child_is_born_before_a_parent_is_over_50(self):
+        self.assertEqual(H.PARENT_AGE, 50)
+        edge = H.today().year - H.LIVING_YEARS - H.PARENT_AGE           # 2026: 1881
+        living = lambda i: self.run_("family", i)["person"]["maybe_living"]
+        for year, protected in ((edge, False), (edge + 1, True), (1842, False), (1840, False)):
+            p, k = self.person("Father", "--birth", str(year))["id"], self.person("Kid")["id"]
+            self.run_("relate", "parent", p, k, "--origin", "x")
+            self.assertEqual(living(k), protected, year)
+
+    def test_recorded_birth_goes_before_the_age_of_the_parents(self):
+        recent, old = H.today().year - H.LIVING_YEARS + 5, H.today().year - H.LIVING_YEARS - H.PARENT_AGE - 5
+        living = lambda i: self.run_("family", i)["person"]["maybe_living"]
+        p = self.person("Father", "--birth", str(old))["id"]            # older than 50 at this birth: rare, but it happens
+        for birth, protected in ((str(recent), True), (f"abt {recent}", True), (f"nach {recent}", True), (f"{recent}er", True), (f"{recent}-{recent + 5}", True), (f"bef {recent}", False), ("", False)):
+            k = self.person("Kid", *(["--birth", birth] if birth else []))["id"]
+            self.run_("relate", "parent", p, k, "--origin", "x")
+            self.assertEqual(living(k), protected, birth)
+        k, grand = self.person("Kid", "--birth", str(recent - 50))["id"], self.person("Grandchild")["id"]     # nor is it passed on to the next generation
+        q = self.person("Grandfather", "--birth", str(recent - 105))["id"]
+        self.run_("relate", "parent", q, k, "--origin", "x"), self.run_("relate", "parent", k, grand, "--origin", "x")
+        self.assertTrue(living(grand))
+        ged = Path(self.t.name, "old.ged")
+        ged.write_text(f"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME A /X/\n1 BIRT\n2 DATE {old}\n0 @I2@ INDI\n1 NAME B /X/\n1 BIRT\n2 DATE {recent}\n"
+                       "0 @I3@ INDI\n1 NAME C /X/\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n1 CHIL @I3@\n0 TRLR\n", "utf-8")
+        people = H.read_gedcom(ged)[0]
+        self.assertEqual([people[x]["living"] for x in sorted(people)], [False, True, False])
+        self.run_("gedcom", str(ged), "--save", "--as-new")             # B is saved without the date, which must not make B count as dead
+        with sqlite3.connect(os.path.join(self.dir, "research.db")) as db:
+            i, birth = db.execute("SELECT id,birth FROM person WHERE name='B X'").fetchone()
+        db.close()
+        self.assertIsNone(birth), self.assertTrue(living(i))
+        self.run_("person-add", "--name", "Other", "--origin", "x"), self.run_("relate", "parent", self.person("Y", "--birth", "1800")["id"], self.person("Z")["id"], "--origin", "x")
+        self.assertTrue(living(i))                                      # worked out again, still protected
+
     def test_event_of_a_refuted_person_counts_no_longer(self):
         p, kid = self.person("Eva")["id"], self.person("Kid")["id"]
         self.run_("relate", "parent", p, kid, "--origin", "x")

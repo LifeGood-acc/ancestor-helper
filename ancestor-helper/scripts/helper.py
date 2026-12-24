@@ -19,6 +19,7 @@ RED_BRANDS = ("ancestry", "myheritage")          # every country domain
 SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "0", "error_pause_minutes": "5",
             "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "new_sources": "ask", "session_start": ""}
 LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 1000, 1024 * 1024, 30
+PARENT_AGE = 50                 # nobody becomes a parent later than this, unless a recorded birth date says so
 BOOK_PAGES, NOTES_MAX = 500, 20 * 1024 * 1024        # one book or film at a time; pauses and daily limits still apply
 NEAR = 250                      # notes: all words within this many characters
 BOOK_KEY = ("place", "faith", "record", "years")
@@ -224,22 +225,29 @@ def infer(db):
         if event_fits(everybody[e["person"]], y) and y < events.get(e["person"], (9999,))[0]:
             events[e["person"]] = y, f"{e['kind']} {e['date']} (event {e['id']}, search {e['search']})"
     late = latest_births(people, died, [(r["a"], r["b"]) for r in db.execute("SELECT a,b FROM relation WHERE kind='parent' AND refuted IS NULL")],
-                         {i: y for i, (y, _) in events.items()})
+                         {i: y for i, (y, _) in events.items()}, {i: everybody[i]["birth"] for i in people},
+                         {i for i in people if (everybody[i]["origin"] or "").startswith("gedcom:") and not everybody[i]["birth"]})
     db.execute("UPDATE person SET latest_birth=NULL, concluded_from=NULL")
     db.executemany("UPDATE person SET latest_birth=?, concluded_from=? WHERE id=?", [(y, events[i][1] if i in events and events[i][0] == y else None, i) for i, y in late.items()])
 
 
-def latest_births(people, died, links, known=()):
-    """Latest possible birth year: parents are at least 12 years older than a child, children are born in a parent's lifetime."""
+def latest_births(people, died, links, known=(), born=(), left_out=()):
+    """Latest possible birth year: parents are at least 12 years older than a child, children are born in a parent's lifetime, at PARENT_AGE at the latest.
+
+    born: the recorded birth dates. They go before what the relatives suggest: a father may have been older.
+    left_out: from a tree file without a birth date. It may have been left out because this person may be alive, so allow for 90 years."""
+    low = {i: year_min(text) if re.search(r"\d", text or "") else 0 for i, text in dict(born).items()}
+    first = {i: 9999 if y is None else y for i, y in low.items()}
     late, changed, rounds = dict(known), True, 0
     while changed and rounds < 100:
         changed, rounds = False, rounds + 1
         for parent, child in links:
             years = [y for y in (people.get(child), late.get(child)) if y]
-            if parent in people and years and min(years) - 12 < late.get(parent, 9999):
+            if parent in people and years and first.get(parent, 0) <= min(years) - 12 < late.get(parent, 9999):
                 late[parent], changed = min(years) - 12, True
-            ends = [y for y in (died.get(parent) and died[parent] + 1, people.get(parent) and people[parent] + 90, late.get(parent) and late[parent] + 90) if y]
-            if child in people and ends and min(ends) < late.get(child, 9999):
+            age = 90 if child in left_out else PARENT_AGE
+            ends = [y for y in (died.get(parent) and died[parent] + 1, people.get(parent) and people[parent] + age, late.get(parent) and late[parent] + age) if y]
+            if child in people and ends and first.get(child, 0) <= min(ends) < late.get(child, 9999):
                 late[child], changed = min(ends), True
     return late
 
@@ -2501,7 +2509,8 @@ def read_gedcom(path):
     if has_circle(links):
         warn.append("CIRCLE")
         links = ()
-    late = latest_births({x: year_max(p.get("birth")) for x, p in people.items()}, {x: year_max(p.get("death")) for x, p in people.items()}, sorted(links))
+    late = latest_births({x: year_max(p.get("birth")) for x, p in people.items()}, {x: year_max(p.get("death")) for x, p in people.items()}, sorted(links),
+                         born={x: p.get("birth") for x, p in people.items()})
     for x, p in people.items():         # as in the book: a mother without dates, but with a child born in 1850, is dead
         p["living"] = bool(p.get("private")) or may_be_living(dict(deceased=p["deceased"], birth=p.get("birth"), death=p.get("death"), latest_birth=late.get(x)))
     return people, fams, warn
