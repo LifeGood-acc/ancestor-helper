@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -19,7 +19,6 @@ RED_BRANDS = ("ancestry", "myheritage")          # every country domain
 SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "0", "error_pause_minutes": "5",
             "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "new_sources": "ask", "session_start": ""}
 LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 1000, 1024 * 1024, 30
-PARENT_AGE = 50                 # nobody becomes a parent later than this, unless a recorded birth date says so
 BOOK_PAGES, NOTES_MAX = 500, 20 * 1024 * 1024        # one book or film at a time; pauses and daily limits still apply
 NEAR = 250                      # notes: all words within this many characters
 BOOK_KEY = ("place", "faith", "record", "years")
@@ -66,7 +65,8 @@ BOOKS = """CREATE TABLE IF NOT EXISTS book(id INTEGER PRIMARY KEY, place TEXT NO
 PROOF = """CREATE TABLE IF NOT EXISTS proof(id INTEGER PRIMARY KEY REFERENCES search(id),
   seen TEXT NOT NULL CHECK(seen IN('original','index')), why TEXT, at TEXT NOT NULL)"""
 # Added in 0.4.0, also to older research books: how to read a source, who works on a question, hypotheses with evidence.
-EXTRA = ("""CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTEGER NOT NULL REFERENCES source(id), text TEXT NOT NULL, at TEXT NOT NULL)""",
+EXTRA = ("""CREATE TABLE IF NOT EXISTS book_identity(id TEXT PRIMARY KEY)""",
+         """CREATE TABLE IF NOT EXISTS howto(id INTEGER PRIMARY KEY, source INTEGER NOT NULL REFERENCES source(id), text TEXT NOT NULL, at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS owner(question INTEGER PRIMARY KEY REFERENCES question(id), line TEXT, session TEXT, at TEXT NOT NULL)""",
          """CREATE TABLE IF NOT EXISTS hypothesis(id INTEGER PRIMARY KEY, question INTEGER NOT NULL REFERENCES question(id), text TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','likely','refuted','proven')), created TEXT NOT NULL)""",
@@ -227,17 +227,13 @@ def infer(db):
         if event_fits(everybody[e["person"]], y) and y < events.get(e["person"], (9999,))[0]:
             events[e["person"]] = y, f"{e['kind']} {e['date']} (event {e['id']}, search {e['search']})"
     late = latest_births(people, died, [(r["a"], r["b"]) for r in db.execute("SELECT a,b FROM relation WHERE kind='parent' AND refuted IS NULL")],
-                         {i: y for i, (y, _) in events.items()}, {i: everybody[i]["birth"] for i in people},
-                         {i for i in people if (everybody[i]["origin"] or "").startswith("gedcom:") and not everybody[i]["birth"] and not everybody[i]["file_dates"]})
+                         {i: y for i, (y, _) in events.items()}, {i: everybody[i]["birth"] for i in people})
     db.execute("UPDATE person SET latest_birth=NULL, concluded_from=NULL")
     db.executemany("UPDATE person SET latest_birth=?, concluded_from=? WHERE id=?", [(y, events[i][1] if i in events and events[i][0] == y else None, i) for i, y in late.items()])
 
 
-def latest_births(people, died, links, known=(), born=(), left_out=()):
-    """Latest possible birth year: parents are at least 12 years older than a child, children are born in a parent's lifetime, at PARENT_AGE at the latest.
-
-    born: the recorded birth dates. They go before what the relatives suggest: a father may have been older.
-    left_out: from a tree file whose birth date was not taken over (before 0.8.0, or marked as private there): allow for 90 years as before."""
+def latest_births(people, died, links, known=(), born=()):
+    """A child can bound a parent's birth. A parent's age alone cannot rule out a living child."""
     low = {i: year_min(text) if re.search(r"\d", text or "") else 0 for i, text in dict(born).items()}
     first = {i: 9999 if y is None else y for i, y in low.items()}
     late, changed, rounds = dict(known), True, 0
@@ -247,10 +243,10 @@ def latest_births(people, died, links, known=(), born=(), left_out=()):
             years = [y for y in (people.get(child), late.get(child)) if y]
             if parent in people and years and first.get(parent, 0) <= min(years) - 12 < late.get(parent, 9999):
                 late[parent], changed = min(years) - 12, True
-            age = 90 if child in left_out else PARENT_AGE
-            ends = [y for y in (died.get(parent) and died[parent] + 1, people.get(parent) and people[parent] + age, late.get(parent) and late[parent] + age) if y]
-            if child in people and ends and first.get(child, 0) <= min(ends) < late.get(child, 9999):
-                late[child], changed = min(ends), True
+            # Allow for birth after a parent's death. Never assume a maximum age at parenthood.
+            death = died.get(parent)
+            if child in people and death and first.get(child, 0) <= death + 1 < late.get(child, 9999):
+                late[child], changed = death + 1, True
     return late
 
 
@@ -299,6 +295,8 @@ def add_new(db):
     """Tables and columns that newer versions added. What is there stays as it is."""
     for table in (BOOKS, PROOF) + EXTRA:
         db.execute(table)
+    # Adding this table also triggers the one-time refresh of pre-fix birth bounds in Book.update.
+    db.execute("INSERT INTO book_identity SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM book_identity)")
     for table, column in COLUMNS:
         if column not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
@@ -321,17 +319,23 @@ class Book:
         if not os.path.isfile(self.path):
             raise Refused("NO_BOOK", "No research book here yet. Run init first.")
         db = sqlite3.connect(self.path, timeout=60, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-            db.close()
-            raise Refused("OTHER_VERSION", "This research book belongs to another version of the helper. Nothing was changed.")
-        db.execute("PRAGMA foreign_keys=ON")
-        if outdated(db):
-            try:
+        try:
+            db.row_factory = sqlite3.Row
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise Refused("OTHER_VERSION", "This research book belongs to another version of the helper. Nothing was changed.")
+            db.execute("PRAGMA foreign_keys=ON")
+            if outdated(db):
                 self.update(db)
-            except BaseException:
-                db.close()
-                raise
+                if self.not_updated:
+                    # An old read-only book may still cache ages inferred using the previous rule.
+                    # Hide those bounds on this connection only. Never edit the original.
+                    cols = [r[1] for r in db.execute("PRAGMA table_info(person)")]
+                    fields = ["NULL AS " + c if c in ("latest_birth", "concluded_from")
+                              else '"' + c.replace('"', '""') + '"' for c in cols]
+                    db.execute("CREATE TEMP VIEW person AS SELECT " + ",".join(fields) + " FROM main.person")
+        except BaseException:
+            db.close()
+            raise
         return db
 
     def update(self, db):
@@ -728,7 +732,8 @@ def robots_rules(url):
     try:
         text = fetch_text(f"{u.scheme or 'https'}://{u.netloc}/robots.txt")
     except urllib.error.HTTPError as e:
-        return {} if e.code in (404, 410) else None
+        with e:
+            return {} if e.code in (404, 410) else None
     except Exception:
         return None
     groups, agents, open_group = {}, [], False
@@ -2369,7 +2374,16 @@ def cmd_backup(book, a):
     if second and not os.path.isdir(second):
         out = dict(second=False, warning="SECOND_MISSING", message="Saved here. The second place is not connected.")
     elif second:
-        second = os.path.join(second, "ancestor-helper-backup")
+        if book.not_updated:
+            return dict(file=target, second=False, warning="SECOND_NEEDS_UPDATE",
+                        message="Saved here. Update the research book before making a second backup.", **ends)
+        with book.read() as db:
+            identity = db.execute("SELECT id FROM book_identity").fetchone()
+        need(identity is not None, "NO_ID", "Missing research book identity.")
+        # Copies share the database identity. Distinguish their folders without exposing the local path.
+        folder = os.path.normcase(os.path.realpath(book.dir))
+        key = hashlib.sha256(identity[0].encode() + os.fsencode(folder)).hexdigest()[:32]
+        second = os.path.join(second, "ancestor-helper-backup", key)
         os.makedirs(os.path.join(second, "evidence"), exist_ok=True)
         book.backup_to(os.path.join(second, today().isoformat() + ".db"))
         tidy(second)
@@ -2380,7 +2394,7 @@ def cmd_backup(book, a):
                 os.replace(goal + ".tmp", goal)
         with book.write() as db:
             db.execute("INSERT INTO setting VALUES('second_backup_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (today().isoformat(),))
-        out = dict(second=True)
+        out = dict(second=True, second_folder=second)
     return dict(file=target, **out, **ends)
 
 
@@ -2915,13 +2929,14 @@ def cmd_wikitree(book, a):
     try:
         got = http_json("https://api.wikitree.com/api.php", data)
     except urllib.error.HTTPError as e:
-        if e.headers.get("x-deny-reason") or b"allowlist" in (e.read(2000) if e.fp else b"").lower():
-            raise Refused("NO_NETWORK", "This program may not reach WikiTree. It is only a minor source.", instead="Go on with other sources. Do not ask the user to change settings.")
-        kind = "429" if e.code == 429 else "403" if e.code == 403 else "error"
-        ra = e.headers.get("Retry-After", "")
-        with book.write() as db:
-            blocked(db, s["id"], kind, wait_seconds(ra), f"HTTP {e.code}")
-        raise Refused("BLOCKED", f"The site answered {e.code}.", instead="Search elsewhere.")
+        with e:
+            if e.headers.get("x-deny-reason") or b"allowlist" in (e.read(2000) if e.fp else b"").lower():
+                raise Refused("NO_NETWORK", "This program may not reach WikiTree. It is only a minor source.", instead="Go on with other sources. Do not ask the user to change settings.")
+            kind = "429" if e.code == 429 else "403" if e.code == 403 else "error"
+            ra = e.headers.get("Retry-After", "")
+            with book.write() as db:
+                blocked(db, s["id"], kind, wait_seconds(ra), f"HTTP {e.code}")
+            raise Refused("BLOCKED", f"The site answered {e.code}.", instead="Search elsewhere.")
     except (OSError, ValueError) as e:
         with book.write() as db:
             blocked(db, s["id"], "error")
