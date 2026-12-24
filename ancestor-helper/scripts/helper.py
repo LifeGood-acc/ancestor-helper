@@ -732,7 +732,7 @@ def robots_rules(url):
     try:
         text = fetch_text(f"{u.scheme or 'https'}://{u.netloc}/robots.txt")
     except urllib.error.HTTPError as e:
-        with e:
+        with contextlib.closing(e) if e.fp is not None else contextlib.nullcontext():
             return {} if e.code in (404, 410) else None
     except Exception:
         return None
@@ -2929,7 +2929,7 @@ def cmd_wikitree(book, a):
     try:
         got = http_json("https://api.wikitree.com/api.php", data)
     except urllib.error.HTTPError as e:
-        with e:
+        with contextlib.closing(e) if e.fp is not None else contextlib.nullcontext():
             if e.headers.get("x-deny-reason") or b"allowlist" in (e.read(2000) if e.fp else b"").lower():
                 raise Refused("NO_NETWORK", "This program may not reach WikiTree. It is only a minor source.", instead="Go on with other sources. Do not ask the user to change settings.")
             kind = "429" if e.code == 429 else "403" if e.code == 403 else "error"
