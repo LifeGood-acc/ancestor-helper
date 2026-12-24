@@ -2131,5 +2131,438 @@ class LessAsking(Base):
         self.assertEqual(link(), ["supported"])
 
 
+class ReadOnce(Base):
+    """0.8.0: warn before images are read twice, also for another question and other helper agents."""
+    def setUp(self):
+        super().setUp()
+        self.q, self.s = self.case(), self.yellow("https://films.example/a")
+        self.expert(self.s)
+        p = self.run_("person-add", "--name", "Karl Beispiel", "--origin", "told by user", "--birth", "1840")["id"]
+        self.q2 = self.run_("question-add", "--person", p, "--text", "parents of Karl?")["id"]
+
+    def log(self, *a, q=None, result="not_found", ok=True):
+        return self.run_("log", "--question", q or self.q, "--source", self.s, "--result", result, *a, ok=ok)
+
+    def ask(self, *a, q=None, s=None, pages=2):
+        return self.run_("gate", "--source", s or self.s, "--question", q or self.q2, "--method", "browser", "--pages", pages, *a, ok=None)
+
+    def visits(self):
+        return self.run_("preflight")["pages_read"].get("films.example", {}).get("total", 0)
+
+    def picture(self):
+        f = os.path.join(self.t.name, "entry.jpg")
+        Path(f).write_bytes(b"\xff\xd8\xff" + b"entry")
+        return f
+
+    # ---------- 1: warn before reading ----------
+    def test_gate_names_read_and_new_images_of_another_question(self):
+        i = self.log("--volume", "1234567", "--images", "40-60")["id"]
+        r = self.ask("--volume", "Film 1234567", "--images", "55-70")
+        self.assertEqual((r["ok"], r["code"], r["read"], r["new"]), (False, "ALREADY_READ", "55-60", "61-70"))
+        self.assertEqual([(e["id"], e["images"], e["question"]) for e in r["earlier"]], [(i, "40-60", "parents?")])
+        self.assertEqual(self.visits(), 0)                                  # nothing counted: nothing was opened
+        self.assertTrue(self.ask("--volume", "1234567", "--images", "61-70")["ok"])
+        self.assertTrue(self.ask("--volume", "7654321", "--images", "40-60")["ok"])
+        self.assertEqual(self.visits(), 4)
+
+    def test_second_look_needs_only_a_reason(self):
+        self.log("--volume", "1234567", "--images", "40-60")
+        r = self.ask("--volume", "1234567", "--images", "40-60", "--again", "check the reading")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["read_before"]["read"], "40-60")
+        self.assertEqual(self.ask("--volume", "1234567", "--images", "40-60", "--again", " ")["code"], "ALREADY_READ")
+
+    def test_rules_come_before_the_warning(self):
+        self.log("--volume", "1234567", "--images", "40-60")
+        self.run_("source-revoke", self.s)
+        for a in ((), ("--again", "x")):
+            self.assertEqual(self.ask("--volume", "1234567", "--images", "40-60", *a)["code"], "CONFIRM")
+
+    def test_seen_shows_the_same_without_gate(self):
+        self.log("--volume", "1234567", "--images", "40-60,72")
+        r = self.run_("seen", "--volume", "1234567", "--images", "55-73")
+        self.assertEqual((r["read"], r["new"], r["total"]), ("55-60,72", "61-71,73", 1))
+        self.assertEqual(self.run_("seen", "--volume", "0001234567")["read"], "40-60,72")
+        self.assertEqual(self.run_("seen", "--volume", "999")["total"], 0)
+        self.assertEqual(self.visits(), 0)
+
+    def test_same_number_on_another_site_is_another_film(self):
+        self.log("--volume", "1234567", "--images", "40-60")
+        other = self.yellow("https://other.example/"); self.expert(other)
+        self.assertTrue(self.ask("--volume", "1234567", "--images", "40-60", s=other)["ok"])
+        self.assertEqual(self.run_("seen", "--volume", "1234567", "--source", other)["total"], 0)
+
+    def test_what_does_not_count_as_read(self):
+        a = self.log("--volume", "1234567", "--images", "1-5")["id"]
+        self.run_("refute", "search", a, "--reason", "wrong film")
+        self.log("--volume", "1234567", "--images", "1-5", result="blocked")
+        self.log("--volume", "1234567", "--images", "3", "--link", "https://films.example/i", "--seen", "index", result="found")     # the record itself is still to be read
+        self.assertTrue(self.ask("--volume", "1234567", "--images", "1-5")["ok"])
+
+    def test_volume_without_images_is_shown_not_refused(self):
+        self.log("--volume", "1234567", "--years", "1850-1860")
+        r = self.ask("--volume", "1234567", "--images", "1-5")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["read_before"]["unclear"][0]["years"], "1850-1860")
+        self.log("--volume", "1234567", "--images", "1-5")
+        self.assertEqual(self.ask("--volume", "1234567")["read_before"]["read"], "1-5")
+
+    def test_unclear_text_never_counts_as_read(self):
+        self.log("--pages", "Film 1234567, Bild 1-800 vorhanden, gelesen bis 55")
+        self.log("--pages", "Film 3333333 und 4444444, Bild 80-90")
+        self.log("--volume", "Sig. 7, Film 5555555 und 6666666", "--images", "1-9")
+        for volume in ("1234567", "3333333", "4444444", "5555555", "6666666"):
+            r = self.run_("seen", "--volume", volume, "--images", "1-90")
+            self.assertEqual((r["read"], r["new"], len(r["unclear"])), ("", "1-90", 1), volume)
+        self.assertTrue(self.ask("--volume", "1234567", "--images", "300-320")["ok"])
+        self.assertIn("volume", self.log("--pages", "Taufbuch, Bild 3")["hint"])
+
+    def test_same_label_in_another_place_is_another_book(self):
+        self.log("--volume", "Band 1", "--images", "1-50", "--place", "Oberdorf")
+        r = self.ask("--volume", "Band 1", "--images", "1-50")
+        self.assertEqual((r["code"], r["earlier"][0]["place"]), ("ALREADY_READ", "oberdorf"))
+        self.assertIn("--place", r["message"])
+        for place in ("Unterdorf", "Pfarrei Oberdorf", "Ober-Dorf"):              # perhaps only written differently: shown, not refused
+            r = self.ask("--volume", "Band 1", "--images", "1-50", "--place", place)
+            self.assertEqual((r["ok"], r["read_before"]["read"], r["read_before"]["unclear"][0]["place"]), (True, "", "oberdorf"))
+            self.assertIn("compare the place", r["read_before"]["message"])
+        self.assertEqual(self.ask("--volume", "Band 1", "--images", "1-50", "--place", "Oberdorf")["code"], "ALREADY_READ")
+        self.assertEqual(self.run_("seen", "--volume", "Band 1", "--place", "Unterdorf")["total"], 0)
+        self.log("--volume", "1234567", "--images", "1-5", "--place", "Oberdorf")          # a film number is the same film everywhere
+        self.assertEqual(self.ask("--volume", "1234567", "--images", "1-5", "--place", "Unterdorf")["code"], "ALREADY_READ")
+
+    def test_bad_images(self):
+        for v in ("60-40", "x", "1-", "1--5", "5 6"):
+            self.assertEqual(self.code("seen", "--volume", "1234567", "--images", v), "BAD_VALUE", v)
+            self.assertEqual(self.log("--volume", "1234567", "--images", v, ok=False)["code"], "BAD_VALUE", v)
+        self.assertEqual(self.ask("--images", "1-5")["code"], "BAD_VALUE")
+        self.assertEqual(self.code("seen", "--volume", "Film"), "BAD_VALUE")
+
+    def test_living_stay_hidden(self):
+        p = self.run_("person-add", "--name", "Lena Lebend", "--origin", "told by user", "--birth", "1990")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "Lena's parents?")["id"]
+        self.log("--volume", "1234567", "--images", "1-5", "--names", "Lebend", "--note", "Lena", q=q)
+        for r in (self.run_("seen", "--volume", "1234567", "--names", "Muster"), self.run_("seen", "--volume", "1234567", "--images", "1-9"), self.ask("--volume", "1234567", "--images", "1-5")):
+            self.assertNotIn("Leb", json.dumps(r)), self.assertNotIn("Lena", json.dumps(r))
+        self.assertEqual(r["code"], "ALREADY_READ")
+
+    # ---------- 2: volume and images as fields ----------
+    def test_fields_and_search_set(self):
+        i = self.log("--volume", "Film 1234567", "--images", "7, 5-6", "--names", "Muster; Mustr")["id"]
+        d = self.run_("done", "--question", self.q)["searches"][0]
+        self.assertEqual((d["volume"], d["images"], d["names"]), ("Film 1234567", "5-7", "Muster, Mustr"))
+        self.run_("search-set", i, "--field", "images", "--value", "5-8", "--reason", "one more")
+        self.assertEqual(self.run_("seen", "--volume", "1234567")["read"], "5-8")
+        self.assertEqual(self.code("search-set", i, "--field", "images", "--value", "8-5", "--reason", "x"), "BAD_VALUE")
+        self.assertEqual(self.code("search-set", 99, "--field", "volume", "--value", "1", "--reason", "x"), "NOT_FOUND")
+
+    def test_other_images_are_no_duplicate(self):
+        self.log("--volume", "1234567", "--images", "1-5", "--years", "1850")
+        self.log("--volume", "1234567", "--images", "6-9", "--years", "1850")
+        self.assertEqual(self.log("--volume", "1234567", "--images", "6-9", "--years", "1850", ok=False)["code"], "DUPLICATE")
+        self.log("--volume", "1234567", "--images", "6-9", "--years", "1850", "--names", "Beispiel")
+
+    def test_hint_when_the_volume_is_missing(self):
+        r = self.log("--images", "1-5")
+        self.assertIn("volume", r["hint"])
+        self.assertEqual(self.run_("done", "--question", self.q)["total"], 1)       # saved all the same
+        self.assertIn("volume", self.log("--pages", "Bild 9")["hint"])
+        self.assertNotIn("hint", self.log("--years", "1850"))                        # an index or tree search has no film
+        self.assertNotIn("hint", self.log("--volume", "1234567", "--images", "6-9", "--names", "Muster"))
+        fs = self.run_("source-list", "FamilySearch")["sources"][0]["id"]
+        r = self.run_("log", "--question", self.q, "--source", fs, "--result", "not_found", "--years", "1851", "--link", "https://www.familysearch.org/ark:/61903/3:1:XXXX-YYYY-ZZZ")
+        self.assertIn("volume", r["hint"])
+        self.assertIn("volume", self.ask(pages=20)["hint"])
+
+    def test_only_clear_text_is_taken_over(self):
+        for pages, volume, images in (("Film 1234567, Bild 40-60", "1234567", "40-60"), ("DGS 007654321 image 12 of 300", "7654321", "12"), ("Bilder 5, 7 und 9 bis 11", None, "5,7,9-11"),
+                                      ("Film 1234567 und Film 1234568, Bild 8", None, None), ("Bild 5 und Bild 80", None, None), ("Bild 40, 1858", None, None), ("Bild 40, 3 Taufen", None, None), ("Bild 40-60 Taufen", None, "40-60"), ("Bilder 5, 7 (Taufen)", None, "5,7"), ("Bild 40, 12.3.1858", None, "40"),
+                                      ("Bilder 1850-1860", None, None), ("Bild 60-40", None, None), ("Bilder 40-60 stichprobenartig", None, None), ("images 40-60, not 45", None, None),
+                                      ("Bild 12a", None, None), ("Bild 40/41", None, None), ("31 Bilder", None, None), ("S. 12-14", None, None), ("40-60", None, None), ("", None, None), (None, None, None)):
+            self.assertEqual((H.text_volume(pages, None), H.text_images(pages)), (volume, images), pages)
+        for pages in ("Film 1234567, Bild 1-800 vorhanden, gelesen bis 55", "Film 2222222, Bilder 100-200 noch zu lesen", "images 1-900 still to do", "Bilder 40-60 offen", "Images 10-50 locked",
+                      "Bilder 5-10 gesperrt", "Film 1234567 hat 500 Bilder; 3 Taufen", "800 Bilder, 12 Treffer", "no images 1-500", "Bild 1-800 \u2717", "weiter ab Bild 61", "bis Bild 200", "noch zu lesen: Bilder 40-60", "Bild 40 ff.", "Bild 40-", "Bild 40 - ", "Bild 40 ...", "Bild 40-60?"):
+            self.assertIsNone(H.text_images(pages), pages)
+        self.assertEqual(H.text_images("Film 1234567, Trauungen, Bild 12 von 300, S. 7 Nr. 3"), "12")
+        self.assertEqual(H.text_images("Film no. 1234567, image no. 12"), "12")
+        self.assertIsNone(H.text_volume("Film 3333333 und 4444444, Bild 80-90", None))
+        self.assertEqual(H.text_volume("Bild 5", "https://www.familysearch.org/search/film/007654321?i=41&cat=12"), "7654321")
+        self.assertIsNone(H.text_volume("Film 1234567", "https://www.familysearch.org/search/film/007654321"))
+        self.assertIsNone(H.text_volume(None, "https://www.familysearch.org/ark:/61903/3:1:3QS7-1234567"))
+
+    def test_book_of_0_7_0(self):
+        path = os.path.join(self.dir, "research.db")
+        os.remove(path)
+        db = sqlite3.connect(path)
+        db.executescript(Path(ROOT, "tests", "book_0_7_0.sql").read_text("utf-8")); db.close()
+        before = Path(path).read_bytes()
+        r = self.run_("seen", "--volume", "1234567", "--images", "55-90")
+        self.assertEqual((r["read"], r["new"]), ("55-60", "61-90"))
+        self.assertEqual(sorted(e["id"] for e in r["unclear"]), [4, 5])              # they name this film, but not clearly which images
+        self.assertEqual(self.run_("seen", "--volume", "7654321")["read"], "5,7,9-11")
+        self.assertEqual(self.run_("seen", "--volume", "A-1")["read"], "1-20")
+        self.assertEqual(self.run_("status")["searches"], 6)
+        kept = [f for f in self.run_("backups")["backups"] if f.startswith("before-update-")]
+        self.assertEqual(len(kept), 1)                                               # once, and with the book as it was
+        db = sqlite3.connect(os.path.join(self.dir, "backups", kept[0]))
+        self.assertNotIn("volume", {c[1] for c in db.execute("PRAGMA table_info(search)")}); db.close()
+        self.assertNotEqual(before, Path(path).read_bytes())
+        self.run_("log", "--question", 1, "--source", 10, "--result", "not_found", "--volume", "1234567", "--images", "61-62")
+        self.assertEqual(self.run_("seen", "--volume", "1234567")["read"], "40-62")
+        self.assertFalse(self.run_("find", "Karl")["hits"][0]["maybe_living"])        # "vor 1771"
+        self.run_("restore", kept[0], "--user-said-yes")
+        self.assertEqual(self.run_("seen", "--volume", "1234567")["read"], "40-60")
+
+    @unittest.skipIf(os.name == "nt" or hasattr(os, "geteuid") and os.geteuid() == 0, "needs file rights")
+    def test_write_protected_book_of_0_7_0(self):
+        path = os.path.join(self.dir, "research.db")
+        os.remove(path)
+        db = sqlite3.connect(path)
+        db.executescript(Path(ROOT, "tests", "book_0_7_0.sql").read_text("utf-8")); db.close()
+        os.chmod(path, 0o444)
+        try:
+            for _ in range(2):
+                self.assertEqual(self.run_("seen", "--volume", "1234567")["read"], "40-60")
+            self.assertEqual(self.run_("find", "Muster")["total"], 2)
+            self.assertIn("readonly", self.run_("person-add", "--name", "X", "--origin", "x", ok=False)["message"])
+            self.run_("status"), self.run_("done", "--question", 1), self.run_("find", "1234567")
+            self.assertEqual(self.run_("backups")["backups"], [f for f in self.run_("backups")["backups"] if not f.startswith("before-update-")])
+        finally:
+            os.chmod(path, 0o644)
+
+    # ---------- 3: for which surnames ----------
+    def test_read_for_other_names_is_no_repetition(self):
+        self.log("--volume", "1234567", "--images", "40-60", "--names", "Muster, Müller")
+        r = self.ask("--volume", "1234567", "--images", "55-70", "--names", "Beispiel")
+        self.assertTrue(r["ok"], r)
+        b = r["read_before"]
+        self.assertEqual((b["read"], b["new"], b["other_names"]), ("", "61-70", dict(images="55-60", read_for=["Muster", "Müller"], not_for=["Beispiel"])))
+        self.assertIn("only for Muster, Müller, not for Beispiel", b["message"])
+        self.assertEqual(self.ask("--volume", "1234567", "--images", "55-70", "--names", "Mueller")["code"], "ALREADY_READ")
+        r = self.ask("--volume", "1234567", "--images", "55-70", "--names", "Muster, Beispiel")       # one of the two is new
+        self.assertEqual((r["ok"], r["read_before"]["other_names"]["not_for"]), (True, ["Beispiel"]))
+        self.assertEqual(self.ask("--volume", "1234567", "--images", "55-70")["code"], "ALREADY_READ")
+        self.log("--volume", "1234567", "--images", "55-60", "--names", "Beispiel", q=self.q2)       # two readings together cover both names
+        r = self.ask("--volume", "1234567", "--images", "50-60", "--names", "Muster, Beispiel")
+        self.assertEqual((r["code"], r["read"], r["other_names"]["images"]), ("ALREADY_READ", "55-60", "50-54"))
+
+    def test_names_not_recorded_warns(self):
+        self.log("--volume", "1234567", "--images", "40-60", "--spellings", "Muster")
+        r = self.ask("--volume", "1234567", "--images", "40-60", "--names", "Beispiel")
+        self.assertEqual((r["code"], r["earlier"][0]["spellings"]), ("ALREADY_READ", "Muster"))
+        self.assertNotIn("names", r["earlier"][0])
+
+    # ---------- 4: remind, never close ----------
+    def test_answered_questions_and_open_finds_are_listed(self):
+        self.assertNotIn("maybe_answered", self.run_("status"))
+        a = self.log("--seen", "original", "--image", self.picture(), result="found")["id"]
+        b = self.log("--seen", "index", "--link", "https://films.example/i", q=self.q2, result="found")["id"]
+        for r in (self.run_("status"), self.run_("backup")):
+            self.assertEqual({x["id"]: (x["finds"], x.get("read_first")) for x in r["maybe_answered"]["questions"]}, {self.q: ([a], None), self.q2: ([b], [b])})
+            self.assertEqual(r["to_confirm"]["finds"], [a])                          # the index find cannot be confirmed yet
+        self.assertEqual(self.run_("status")["open_questions"], 2)                   # nothing is closed by itself
+        self.assertEqual(self.code("confirm", a), "ASK_USER")
+        self.run_("confirm", a, "--user-said-yes"), self.run_("question-close", self.q, "--answer", "x")
+        r = self.run_("status")
+        self.assertEqual([x["id"] for x in r["maybe_answered"]["questions"]], [self.q2])
+        self.assertNotIn("to_confirm", r)
+
+    def test_reminder_hides_living(self):
+        p = self.run_("person-add", "--name", "Lena Lebend", "--origin", "told by user", "--birth", "1990")["id"]
+        q = self.run_("question-add", "--person", p, "--text", "Lena's parents?")["id"]
+        self.log("--seen", "original", "--image", self.picture(), q=q, result="found")
+        self.assertNotIn("Lena", json.dumps(self.run_("backup")))
+
+    # ---------- 7: say early what question-close will ask for ----------
+    def test_log_says_what_closing_needs(self):
+        r = self.log("--seen", "index", "--link", "https://films.example/i", result="found")
+        self.assertIn("cannot be closed", r["message"])
+        self.assertEqual(self.code("question-close", self.q, "--answer", "x"), "ORIGINAL_FIRST")
+        r = self.log("--seen", "original", "--image", self.picture(), "--read-by", "agent", q=self.q2, result="found")
+        self.assertIn("cannot be closed", r["message"])
+        r = self.log("--seen", "original", "--image", self.picture(), "--years", "1850", result="found")
+        self.assertNotIn("cannot be closed", r["message"])
+
+    # ---------- merge and find ----------
+    def test_merge_reports_images_read_by_two_agents(self):
+        import shutil
+        a, b, mine = os.path.join(self.t.name, "w1"), os.path.join(self.t.name, "w2"), self.dir
+        for w in (a, b):
+            shutil.copytree(mine, w)
+        for w, images, names in ((a, "1-20", "Muster"), (b, "15-30", "Muster")):
+            self.dir = w
+            self.log("--volume", "1234567", "--images", images, "--names", names)
+        self.log("--volume", "1234567", "--images", "15-30", "--names", "Beispiel")
+        self.dir = mine
+        self.assertNotIn("read_twice", self.run_("merge", a))
+        r = self.run_("merge", b)
+        self.assertEqual([(x["volume"], x["images"]) for x in r["read_twice"]], [("1234567", "15-20")])
+        self.assertEqual(self.run_("seen", "--volume", "1234567")["read"], "1-30")
+        self.assertNotIn("read_twice", self.run_("merge", b))
+
+    def test_find_says_when_it_is_cut(self):
+        for i in range(25):
+            self.log("--years", 1800 + i, "--note", "needle")
+        r = self.run_("find", "needle")
+        self.assertEqual((r["total"], len(r["hits"]), r["truncated"]), (25, 20, True))
+        r = self.run_("find", "needle", "--limit", 25)
+        self.assertEqual((len(r["hits"]), "truncated" in r), (25, False))
+        self.assertEqual(self.code("find", "needle", "--limit", 0), "BAD_VALUE")
+
+
+class LongDead(Base):
+    """0.8.0: say what would settle whether somebody is alive. The 95 years stay."""
+    def person(self, name="Eva Muster", *a):
+        return self.run_("person-add", "--name", name, "--origin", "told by user", *a)
+
+    def find_(self, person, *a, ok=True):
+        q = self.run_("question-add", "--person", person, "--text", "x?")["id"]
+        home = next(x["id"] for x in self.run_("source-list", "Family papers")["sources"] if x["name"].startswith("Family papers"))
+        return self.run_("log", "--question", q, "--source", home, "--result", "found", "--note", "marriage certificate", *a)["id"]
+
+    def test_limit_stays(self):
+        self.assertEqual(H.LIVING_YEARS, 95)
+        self.assertNotIn("living", " ".join(H.SETTINGS))
+
+    def test_message_names_what_is_missing(self):
+        p = self.person()
+        self.assertFalse(p["searchable"])
+        self.assertIn("child married 1858", p["missing"])
+        q, s = self.run_("question-add", "--person", p["id"], "--text", "x?")["id"], self.yellow(); self.expert(s)
+        for r in (self.gate(s, q), self.run_("handround", "--question", q, "--sources", s, ok=False)):
+            self.assertEqual(r["code"], "LIVING")
+            self.assertIn("No birth year", r["missing"]), self.assertIn("child married 1858", r["missing"])
+        self.assertIn("child married 1858", self.run_("preflight")["not_released"][0]["missing"])
+        self.assertIn("cannot be used", self.person("A", "--birth", "nach 1800")["missing"])
+        self.assertIn("less than 95 years", self.person("B", "--birth", "1990")["missing"])
+        self.run_("person-set", p["id"], "--field", "deceased", "--value", "-1", "--reason", "x")
+        self.assertIn("is alive", self.gate(s, q)["missing"])
+
+    def test_event_gives_a_latest_birth(self):
+        p = self.person()["id"]
+        f = self.find_(p)
+        ev = ("person-event", p, "--event", "child_married", "--date", "1858", "--search", f)
+        self.assertEqual(self.code(*ev), "ASK_USER")                    # as with person-set: the user says that this person is dead
+        self.assertTrue(self.run_("family", p)["person"]["maybe_living"])
+        r = self.run_(*ev, "--user-said-yes")
+        self.assertEqual(r["latest_birth"], 1834)
+        shown = self.run_("family", p)["person"]
+        self.assertFalse(shown["maybe_living"])
+        self.assertEqual(shown["latest_birth"], 1834)
+        self.assertIn("child_married 1858", shown["concluded_from"])
+        self.assertNotIn("birth", shown)                                # concluded, never written as a birth date
+        self.run_("person-add", "--name", "Other", "--origin", "x"), self.run_("relate", "parent", p, self.person("Kid")["id"], "--origin", "x")
+        self.assertFalse(self.run_("family", p)["person"]["maybe_living"])       # worked out again, still there
+        self.run_("refute", "event", r["id"], "--reason", "another Eva")
+        self.assertTrue(self.run_("family", p)["person"]["maybe_living"])
+        self.run_("refute", "event", r["id"], "--reason", "x", "--undo")
+        self.run_("refute", "search", f, "--reason", "wrong")            # without its record the event counts no longer
+        self.assertTrue(self.run_("family", p)["person"]["maybe_living"])
+
+    def test_event_does_not_weaken_the_protection(self):
+        p = self.person()["id"]
+        f = self.find_(p)
+        ev = lambda *a, who=p: self.run_("person-event", who, "--search", f, "--user-said-yes", *a, ok=None)
+        self.assertEqual(ev("--event", "child_married", "--date", "nach 1858")["code"], "BAD_VALUE")
+        self.assertEqual(ev("--event", "child_married", "--date", "2100")["code"], "BAD_VALUE")
+        self.assertTrue(ev("--event", "child_baptised", "--date", "1990")["ok"])
+        self.assertTrue(self.run_("family", p)["person"]["maybe_living"])
+        young = self.person("Young", "--birth", "1990")["id"]
+        self.assertEqual(ev("--event", "married", "--date", "1858", who=young)["code"], "CONTRADICTION")
+        self.run_("person-set", p, "--field", "deceased", "--value", "-1", "--reason", "x")
+        self.assertEqual(ev("--event", "married", "--date", "1858")["code"], "ALIVE")
+        tree = self.yellow()
+        i = self.run_("log", "--question", 1, "--source", tree, "--result", "found", "--link", "https://archive.example/t", "--seen", "index", "--index-kind", "tree")["id"]
+        k = self.person("K")["id"]
+        self.assertEqual(self.code("person-event", k, "--event", "married", "--date", "1858", "--search", i, "--user-said-yes"), "NO_PROOF")
+
+    def test_event_against_an_open_birth_date(self):
+        p = self.person("Eva", "--birth", "nach 1960")["id"]
+        ev = ("person-event", p, "--event", "child_married", "--date", "1858", "--search", self.find_(p), "--user-said-yes")
+        self.assertEqual(self.code(*ev), "CONTRADICTION")
+        self.run_("person-set", p, "--field", "birth", "--value", "nach 1800", "--reason", "x")
+        self.run_(*ev)
+        for birth in ("nach 1960", "1960er", "nach 60"):                 # corrected later: the event must not outweigh it
+            self.run_("person-set", p, "--field", "birth", "--value", birth, "--reason", "x")
+            self.assertTrue(self.run_("family", p)["person"]["maybe_living"], birth)
+        self.run_("person-set", p, "--field", "birth", "--value", "", "--reason", "x", "--user-said-yes")
+        self.run_("person-set", p, "--field", "death", "--value", "nach 2015", "--reason", "x")
+        self.assertTrue(self.run_("family", p)["person"]["maybe_living"])
+
+    def test_event_needs_a_find_about_the_family(self):
+        p, other = self.person()["id"], self.person("Other")["id"]
+        f = self.find_(other)
+        ev = ("person-event", p, "--event", "child_married", "--date", "1858", "--search", f, "--user-said-yes")
+        self.assertEqual(self.code(*ev), "OTHER_PERSON")
+        self.run_("relate", "parent", p, other, "--origin", "x")
+        self.run_(*ev)
+
+    def test_event_asks_when_relatives_count_as_dead(self):
+        p, kid = self.person("Eva", "--deceased", "--user-said-yes")["id"], self.person("Kid")["id"]
+        self.run_("relate", "parent", p, kid, "--origin", "x")
+        ev = ("person-event", p, "--event", "married", "--date", "1840", "--search", self.find_(p))
+        self.assertEqual(self.code(*ev), "ASK_USER")
+        self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
+        self.assertEqual(self.run_(*ev, "--user-said-yes")["now_dead"], ["Kid"])
+
+    def test_event_of_a_copy_is_not_taken_over(self):
+        import shutil
+        p = self.person()["id"]
+        w, mine = os.path.join(self.t.name, "w"), self.dir
+        shutil.copytree(mine, w)
+        self.dir = w
+        self.run_("person-event", p, "--event", "child_died", "--date", "1858", "--search", self.find_(p), "--user-said-yes")
+        self.dir = mine
+        r = self.run_("merge", w)
+        self.assertIn("child_died 1858", " ".join(r["notes"]))
+        self.dir = w
+        self.run_("person-event", p, "--event", "married", "--date", "2015", "--search", self.find_(p, "--again", "x"))
+        self.dir = mine
+        self.assertNotIn("2015", json.dumps(self.run_("merge", w)))
+        self.assertTrue(self.run_("family", p)["person"]["maybe_living"])
+
+    def test_event_export_hides_living(self):
+        p = self.person()["id"]
+        self.run_("person-event", p, "--event", "married", "--date", "1990", "--search", self.find_(p))
+        files = {os.path.basename(f): Path(f).read_text("utf-8-sig") for f in self.run_("export")["files"]}
+        self.assertNotIn("1990", files["event.csv"])
+        self.assertNotIn("1990", files["person.csv"])
+
+    # ---------- 7: "vor" ----------
+    def test_before_in_other_languages(self):
+        for d, y in (("vor 1771", 1771), ("vor 04.07.1858", 1858), ("vor dem 4. Juli 1858", 1858), ("avant 1771", 1771), ("avant le 4 juillet 1858", 1858), ("antes de 1771", 1771),
+                     ("prima del 1771", 1771), ("voor 1771", 1771), ("bef 1771", 1771), ("before 1771", 1771)):
+            self.assertEqual(H.year_max(d), y, d)
+            self.assertIsNone(H.exact_year(d), d)                       # an upper limit is not a date
+            self.assertFalse(self.person("P " + d, "--birth", d)["searchable"] is False, d)
+        for d in ("nach 1771", "nicht vor 1771", "after 1771", "après 1771", "después de 1771", "dopo 1771", "na 1771", "vor oder nach 1771"):
+            self.assertIsNone(H.year_max(d), d)
+            self.assertFalse(self.person("N " + d, "--birth", d)["searchable"], d)
+        self.assertTrue(H.may_be_living(dict(deceased=0, birth="vor 1950", death=None)))
+        self.assertEqual(H.ged_date("vor 1771"), "BEF 1771")
+
+    # ---------- 6: a folder that forbids deleting ----------
+    def test_no_delete_is_said_in_plain_words(self):
+        from unittest import mock
+        with mock.patch.object(H.Book, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
+            self.assertEqual(self.code("status"), "DATABASE")           # deleting works here: another fault, named as it is
+            with mock.patch.object(H.os, "remove", side_effect=PermissionError(1, "Operation not permitted")):
+                r = self.run_("status", ok=False)
+        self.assertEqual(r["code"], "NO_DELETE")
+        self.assertIn("does not allow deleting", r["message"]), self.assertIn("research.db-journal", r["instead"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses the access rights of macOS")
+    def test_no_delete_for_real(self):
+        self.person()
+        subprocess.run(["chmod", "+a", "everyone deny delete_child", self.dir], check=True)
+        subprocess.run(["chmod", "+a", "everyone deny delete", os.path.join(self.dir, "research.db")], check=True)
+        try:
+            codes = [self.run_("person-add", "--name", "X", "--origin", "x", ok=False)["code"] for _ in range(2)]
+        finally:
+            subprocess.run(["chmod", "-RN", self.dir], check=True)
+        self.assertEqual(codes, ["NO_DELETE"] * 2)
+        self.assertEqual(self.run_("status")["persons"], 1)             # allowed again: the book is whole
+
+
 if __name__ == "__main__":
     unittest.main()

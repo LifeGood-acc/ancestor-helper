@@ -41,7 +41,7 @@ Bewerte ihn, bevor du ihm folgst; halte jeweils in einer Zeile fest, was **dafü
 Die Nutzereinstellung `leads` entscheidet, welchen Hinweisen du folgst: `good`, `fair` (gut und unsicher) oder `all`. Verfolge sie ohne erneute Nachfrage. Stärkste zuerst, bei gleich starken die schneller überprüfbaren. Was bekannten Tatsachen überwiegend widerspricht, kommt auch bei `all` zuletzt.
 
 ## „Nicht vorhanden“ muss belegt werden
-Halte fest, welche Jahre und Seiten du wirklich gelesen hast. Eine gesperrte oder fehlende Seite, blasse Tinte oder unvollständige Textsuche beweist nichts.
+Halte fest, welche Jahre und Seiten du wirklich gelesen hast, in welchem Band oder Film, auf welchen Bildern und nach welchen Familiennamen. Dieselben Bilder nochmals nach denselben Namen zu lesen, kostet nur Zeit; für einen anderen Familiennamen ist ein zweiter Blick richtig. Eine gesperrte oder fehlende Seite, blasse Tinte oder unvollständige Textsuche beweist nichts.
 
 ## Umwege vor jeder Anfrage
 Arbeite Folgendes ab, bevor du auch nur an eine Amtsanfrage denkst; halte jeden Schritt im Forschungsbuch fest:

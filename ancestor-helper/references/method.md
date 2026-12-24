@@ -40,7 +40,7 @@ Grade it before you follow it, and write down in one line each what speaks **for
 The user's setting `leads` says which to follow: `good`, `fair` (good and uncertain) or `all`. Follow those without asking. Strongest first; among equals the quickest to check first. One that speaks mostly against known facts goes last, even with `all`.
 
 ## "Not there" needs proof
-Note which years and pages you really read. A locked page, missing pages, pale ink or an incomplete text search prove nothing.
+Note which years and pages you really read, in which volume or film, on which images and for which surnames. Whoever reads the same images for the same names again loses time; for another surname a second look is right. A locked page, missing pages, pale ink or an incomplete text search prove nothing.
 
 ## Detours before any request
 Work through these before you even think of asking an office; note each one in the research book:
