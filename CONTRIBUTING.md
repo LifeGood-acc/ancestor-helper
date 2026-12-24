@@ -12,9 +12,10 @@ Thanks for helping improve an open-source genealogy research companion.
 
 ## Testing
 
-Python 3.9+ is required; there are no third-party runtime dependencies.
+Python 3.9+ is required. There are no third-party runtime dependencies.
 
 ```sh
+python3 -I -B tests/test_docs.py
 python3 -I -B tests/test_helper.py
 ```
 
@@ -28,4 +29,4 @@ Include the Python version, OS, helper version, steps using a fictional example,
 
 ## Documentation graphics
 
-The PNGs in `docs/` are original project illustrations, not real archival records. Keep English and German versions in sync; provide descriptive alt text in both READMEs.
+The SVG files in `docs/` are original project illustrations. Edit the English and German versions together. Keep the text readable on narrow screens and provide descriptive alt text in each README. When changing a feature, also review the [guide](docs/guide.md) and its German version.

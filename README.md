@@ -1,123 +1,49 @@
-<p align="center">
-  <img src="docs/hero-en.png" alt="Ancestor Helper — AI-assisted genealogy: sources, research log and evidence" width="100%">
-</p>
-
-<p align="center"><b>English</b> · <a href="README.de.md">Deutsch</a></p>
-<p align="center">Python 3.9+ · Standard library only · <a href="LICENSE">MIT license</a> · Preview release</p>
+**English** · [Deutsch](README.de.md) · [Guide](docs/guide.md) · [Installation](INSTALL.md) · [MIT](LICENSE)
 
 # Ancestor Helper
 
-Ancestor Helper turns an AI assistant into a genealogy research companion. Tell it who you are looking for, and it helps locate historical records, evaluate findings, and maintain a local research log. It distinguishes documented records from clues, family accounts, and contradictions.
+With Ancestor Helper, your AI assistant can search historical sources for your family and compare records. The local version lets you keep citations, leads and open questions in a research book.
 
-## Get started
+![Ancestor Helper – AI-assisted genealogy](docs/hero-en.svg)
 
-**Using an AI program with durable local file access** (such as Codex or Claude Code)? Ask it:
+## Try it
 
-```text
-Install this skill: https://github.com/LifeGood-acc/ancestor-helper
-```
+**In a chat with web search**, copy the [chat instructions](ancestor-helper/references/try-it.md) below the divider into a new conversation. You can try the method without installing anything. This version has no permanent research book.
 
-Then start a new conversation:
+**For a local research book**, use an AI assistant that can keep files on your device and run Python 3.9 or later. The script uses only the Python standard library. Give your assistant this prompt.
 
 ```text
-Help me find my ancestors.
+Install the skill from https://github.com/LifeGood-acc/ancestor-helper following INSTALL.md.
 ```
 
-Tell the assistant a name and an approximate year or place. Choose **standard settings** for a quick start, or customize the scope, source permissions, clue strength and amount of manual work. The standard setup does not grant additional archive permissions.
+Open a new chat. Replace the placeholders. A name plus a place or approximate year is enough.
 
-- To update, ask: `Update Ancestor Helper: https://github.com/LifeGood-acc/ancestor-helper`
-- Python 3.9 or newer is required for the local research log. See [installation instructions](INSTALL.md).
-- Using a chat without durable file access? Copy the [chat-only version](ancestor-helper/references/try-it.md) into a new conversation. It can guide public-web research but has no persistent local database.
+> Find the parents of [name] from [place], born around [year]. Use standard settings.
 
-## How research works
+With standard settings, the assistant follows strong and uncertain leads using sources that clearly allow access. The assistant may ask you to do a few things by hand. Requests to offices are a last resort. The initial daily limit is 30 pages per host. You can adjust the settings.
 
-![Research workflow: starting point, find sources, assess evidence, document findings](docs/workflow-en.png)
+## How the local version works
 
-1. **Start with known facts.** Record names, dates, places, family accounts and your question.
-2. **Find relevant sources.** Consider historical borders, spelling variants, languages, siblings and other relatives.
-3. **Assess what the record actually shows.** Compare independent details and record contradictions rather than silently merging people.
-4. **Keep track of the work.** Log both successful and unsuccessful searches, unreadable pages, missing volumes, citations and next steps.
+![You ask a question. The AI searches and reads. The script stores data locally.](docs/workflow-en.svg)
 
-The AI assistant performs the research and interprets records; the local Python script stores data, applies rules and helps check findings. It does not replace a professional genealogist or guarantee an archive has the records you need.
+A name in a register is a lead. To check whether the entry belongs to your family, the assistant can compare places, dates and relatives and record conflicting details.
 
-## Features
+## Continue your research
 
-| Research | What it supports |
-| --- | --- |
-| Source discovery | Archives, registers, newspapers, local histories and duplicates |
-| Name and place variants | Historical place names, multilingual records and alternate spellings |
-| Research log | People, relationships, questions, source citations, negative searches and hypotheses |
-| No double reading | Warns before reading when images of a film or volume were read before, for any question, and for which surnames; a second look needs only a reason |
-| Evidence review | Separate original records, documented indexes/transcriptions, copied trees and unclassified leads |
-| Publication check | Flags unsupported claims, chronological contradictions and uncertain readings |
-| Existing trees | GEDCOM preview and import, including marriages; keeps different people separate |
-| Ancestor list | Numbered ancestors of a person, showing which links are supported or only concluded, and where the tree still ends |
-| Weak links | Unproven links, sorted by the number of ancestors behind them |
-| Fewer questions | Every missing permission once, before the start; one yes can cover several or all grey-zone archives |
-| Several helper agents | Each works in a copy of the research log; `merge` brings everything together without overwriting and lists what to check, including images read twice |
-| Your data | Local SQLite research log, backups, CSV export, a local HTML overview, and GEDCOM export for other tree programs (supported entries only, or everything with leads marked) |
+- **Already have a tree?** Preview a GEDCOM file before importing it. Then check which uncertain link affects the most ancestors.
+- **Returning to a question?** The local SQLite book keeps people, questions, citations and conflicting evidence together. The assistant can check which images you have already read.
+- **Ready to share?** Review missing evidence and information about people who may be alive. Create an HTML overview or export CSV or GEDCOM files. Back up the database and the `evidence/` folder.
 
-## Evidence and responsible research
+See the [guide](docs/guide.md) for examples of sources, how to assess evidence and how to back up your research book.
 
-| Finding | How to treat it |
-| --- | --- |
-| Original record | Strongest evidence when read, cited and a copy is kept where allowed |
-| Specific register index or transcription | Documented second-hand information; label it accordingly and seek the original |
-| Copied tree, catalog reference or unknown index | A lead, not publication-ready evidence |
-| Family account | Record who provided it; distinguish it from archival evidence |
-| Contradiction or uncertain relationship | Keep it in the research log; resolve before publication |
+## Limits and privacy
 
-A record linked to a person is not automatically proof of every fact about that person. Confirm the actual relationship, date or place before sharing it. Chronological checks flag clear contradictions in recorded exact years (for example a mother who died before the birth), not all possible genealogical errors.
+The AI searches and interprets records. The Python script manages the book and checks rules. Access depends on your assistant and the archives. The [method](ancestor-helper/references/method.md) accounts for historical borders and languages. Most practical experience comes from European research.
 
-### What the helper will and will not do
+The book stays on your device. Your AI provider may process content you send. Share as little as possible about living people. Do not send identity or banking documents. Handle passwords and captchas yourself. Check the [source access rules](ancestor-helper/references/sources.md) and use manual access where automation is prohibited.
 
-- It prioritizes sources with clearly permitted access and respects archive restrictions, rate limits, sign-in requirements and blocks.
-- Archives that neither allow nor forbid programs are searched only after your yes. Sites that forbid them (such as FamilySearch, Ancestry or MyHeritage) stay with you as prepared links, unless you allow a site by name at your own risk.
-- You set the limits, such as pages per day. The assistant is told not to invent others.
-- Someone without dates counts as possibly alive. The helper then says which fact would settle it; a documented event such as a child's marriage in 1858 is enough, and stays marked as concluded.
-- It does not seek current contact details, addresses or social profiles of living people.
-- The user decides whether potentially living people may be researched within permitted family-history sources. Passwords and CAPTCHAs are handled by the user.
-- The script is a local rule gate, not an enforcement mechanism for every action the AI may take. The assistant remains responsible for staying within source and privacy rules.
-- The research log stays in the local folder you choose. Material you share with your AI provider may be processed by that provider. Do not send identity documents or banking information.
+## Project resources
 
-## Research anywhere
+[Install and update](INSTALL.md) · [Skill instructions](ancestor-helper/SKILL.md) · [Contributing and tests](CONTRIBUTING.md) · [Licenses](LICENSES.md) · [Third-party credits](THIRD-PARTY.md)
 
-The method starts with the place, year, historical jurisdiction and who kept records there. Sources vary significantly between countries and communities.
-
-| Region | Typical starting points |
-| --- | --- |
-| Germany, Austria, Switzerland | Parish and civil registers, family registers, historical scripts |
-| Central and Eastern Europe | Multilingual parish records, border changes, migration records |
-| Southern Europe | Civil and church records, local naming customs |
-| Nordic countries | Parish registers, household rolls and patronymics |
-| UK, Ireland, North America, Australia | Census records, parish registers, probate, immigration records |
-| Latin America | Parish and civil records, migration and family histories |
-| Other regions and communities | Genealogical books, oral histories and locally relevant record systems |
-
-The method is international; real-world testing has primarily involved European family research. Records may be offline, private, unavailable or incomplete.
-
-## Project layout
-
-| Path | Purpose |
-| --- | --- |
-| [`ancestor-helper/SKILL.md`](ancestor-helper/SKILL.md) | Instructions for the AI assistant |
-| [`ancestor-helper/scripts/helper.py`](ancestor-helper/scripts/helper.py) | Local research log and rule checks |
-| [`ancestor-helper/references/`](ancestor-helper/references) | Research method, source guidance and chat-only version |
-| [`tests/`](tests) | Automated offline tests with invented test data |
-| [`docs/`](docs) | Documentation graphics |
-| [`INSTALL.md`](INSTALL.md) | Installation and updates |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Development and contributions |
-
-## Development
-
-From the repository root:
-
-```sh
-python3 -I -B tests/test_helper.py
-```
-
-The project uses only Python's standard library. The test suite runs without live archive requests.
-
-Found a problem or missing research scenario? Open an issue with a small **fictional** example and the expected behaviour.
-
-[Installation](INSTALL.md) · [Research methods](ancestor-helper/references/method.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY.md)
+Use fictional examples in bug reports. The [offline tests](CONTRIBUTING.md) cover the documentation, a standalone copy of the skill and the research book.
