@@ -15,6 +15,7 @@ Danke, dass du zur Verbesserung eines quelloffenen Begleiters für die Ahnenfors
 Python 3.9 oder neuer ist erforderlich. Es gibt keine externen Laufzeitabhängigkeiten.
 
 ```sh
+python3 -I -B tests/test_docs.py
 python3 -I -B tests/test_helper.py
 ```
 
@@ -28,4 +29,4 @@ Nenne Python-Version, Betriebssystem, Helper-Version, Schritte mit einem erfunde
 
 ## Dokumentationsgrafiken
 
-Die PNG-Dateien in `docs/` sind eigene Projektillustrationen und keine echten Archivunterlagen. Halte die deutschen und englischen Fassungen synchron und füge in beiden READMEs beschreibende Alternativtexte hinzu.
+Die SVG-Dateien in `docs/` sind eigene Illustrationen. Bearbeite die deutschen und englischen Fassungen zusammen. Halte die Texte auch auf schmalen Bildschirmen lesbar und beschreibe jede Grafik in der jeweiligen README mit einem Alternativtext. Prüfe bei Funktionsänderungen auch den [Leitfaden](docs/guide.de.md) und seine englische Fassung.

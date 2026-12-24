@@ -578,9 +578,10 @@ class Review(Base):
         Path(two, "2020-01-01.db").write_text("not ours")
         self.case()
         self.run_("setting", "second_backup", two)
-        self.assertTrue(self.run_("backup")["second"])
+        r = self.run_("backup")
+        self.assertTrue(r["second"])
         self.assertEqual(sorted(os.listdir(two)), ["2020-01-01.db", "ancestor-helper-backup"])
-        self.assertIn("2026-12-10.db", os.listdir(os.path.join(two, "ancestor-helper-backup")))
+        self.assertIn("2026-12-10.db", os.listdir(r["second_folder"]))
         self.assertNotIn("reminder", self.run_("status"))
         self.later(days=31)
         self.assertEqual(self.run_("status")["reminder"], "SECOND_BACKUP_OLD")
@@ -590,6 +591,37 @@ class Review(Base):
         self.assertTrue(os.path.exists(r["file"]))
         self.run_("setting", "second_backup", "none")
         self.assertEqual(self.run_("status")["reminder"], "NO_SECOND_BACKUP")
+
+    def test_shared_backup_destination_keeps_each_book_and_its_evidence(self):
+        import shutil
+        target = Path(self.t.name, "shared")
+        legacy = target / "ancestor-helper-backup" / "2026-12-10.db"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(b"old")
+        first = self.dir
+        self.run_("setting", "second_backup", target)
+        clone = shutil.copytree(first, Path(self.t.name, "copy"))
+        separate = Path(self.t.name, "other")
+        folders = {}
+        for folder, name in [(first, "One"), (clone, "Two"), (separate, "Three")]:
+            self.dir = str(folder)
+            if folder == separate:
+                self.run_("init")
+                self.run_("setting", "second_backup", target)
+            self.run_("person-add", "--name", name, "--origin", "test")
+            Path(folder, "evidence", "same.txt").write_text(name)
+            folders[name] = Path(self.run_("backup")["second_folder"])
+        self.dir = first
+        self.assertEqual(self.run_("backup")["second_folder"], str(folders["One"]))
+        self.assertEqual(legacy.read_bytes(), b"old")
+        for name, folder in folders.items():
+            self.assertEqual(folder.parent, legacy.parent)
+            self.assertEqual((folder / "evidence" / "same.txt").read_text(), name)
+            db = sqlite3.connect(folder / legacy.name)
+            try:
+                self.assertEqual(db.execute("SELECT name FROM person").fetchall(), [(name,)])
+            finally:
+                db.close()
 
     def test_daily_and_weekly(self):
         self.case()
@@ -2499,27 +2531,57 @@ class LongDead(Base):
         self.run_(*ev)
 
     def test_event_asks_when_relatives_count_as_dead(self):
-        p, kid = self.person("Eva", "--deceased", "--user-said-yes")["id"], self.person("Kid")["id"]
-        self.run_("relate", "parent", p, kid, "--origin", "x")
+        p, parent = self.person("Eva", "--deceased", "--user-said-yes")["id"], self.person("Parent")["id"]
+        self.run_("relate", "parent", parent, p, "--origin", "x")
         ev = ("person-event", p, "--event", "married", "--date", "1840", "--search", self.find_(p))
         self.assertEqual(self.code(*ev), "ASK_USER")
-        self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
-        self.assertEqual(self.run_(*ev, "--user-said-yes")["now_dead"], ["Kid"])
+        self.assertTrue(self.run_("family", parent)["person"]["maybe_living"])
+        self.assertEqual(self.run_(*ev, "--user-said-yes")["now_dead"], ["Parent"])
 
-    def test_child_is_born_before_a_parent_is_over_50(self):
-        self.assertEqual(H.PARENT_AGE, 50)
-        edge = H.today().year - H.LIVING_YEARS - H.PARENT_AGE           # 2026: 1881
-        living = lambda i: self.run_("family", i)["person"]["maybe_living"]
-        for year, protected in ((edge, False), (edge + 1, True), (1842, False), (1840, False)):
-            p, k = self.person("Father", "--birth", str(year))["id"], self.person("Kid")["id"]
+    def test_parent_age_alone_never_releases_an_undated_child(self):
+        for year in (H.today().year - H.LIVING_YEARS - 50, 1840):
+            p, k = self.person("Father", "--birth", str(year))["id"], self.person("PrivateKid")["id"]
             self.run_("relate", "parent", p, k, "--origin", "x")
-            self.assertEqual(living(k), protected, year)
+            self.assertTrue(self.run_("family", k)["person"]["maybe_living"])
+            q = self.run_("question-add", "--person", k, "--text", "x?")["id"]
+            self.assertEqual(self.gate(self.yellow(), q)["code"], "LIVING")
+        self.run_("export")
+        self.assertNotIn("PrivateKid", Path(self.dir, "export", "person.csv").read_text("utf-8"))
+        self.run_("person-set", k, "--field", "death", "--value", "1910", "--reason", "record")
+        self.assertFalse(self.run_("family", k)["person"]["maybe_living"])
+
+    @unittest.skipIf(os.name == "nt" or hasattr(os, "geteuid") and os.geteuid() == 0, "needs file rights")
+    def test_read_only_book_does_not_trust_stale_parent_estimates(self):
+        k = self.person("Kid")["id"]
+        self.sql("UPDATE person SET latest_birth=1900 WHERE id=?", (k,))
+        self.run_("setting", "second_backup", self.t.name)
+        self.sql("DROP TABLE book_identity")
+        path = Path(self.dir, "research.db")
+        path.chmod(0o444)
+        try:
+            self.assertTrue(self.run_("family", k)["person"]["maybe_living"])
+            self.assertEqual(self.sql("SELECT latest_birth FROM person WHERE id=?", (k,)), [(1900,)])
+            result = self.run_("backup")
+            self.assertEqual(result["warning"], "SECOND_NEEDS_UPDATE")
+            self.assertTrue(Path(result["file"]).is_file())
+        finally:
+            path.chmod(0o644)
+
+    def test_upgrade_refreshes_old_parent_estimates_before_reading(self):
+        k = self.person("Kid")["id"]
+        self.sql("UPDATE person SET latest_birth=1900 WHERE id=?", (k,))
+        self.sql("DROP TABLE book_identity")
+        self.assertTrue(self.run_("family", k)["person"]["maybe_living"])
+        self.assertEqual(self.sql("SELECT latest_birth FROM person WHERE id=?", (k,)), [(None,)])
+        old = next(x for x in self.run_("backups")["backups"] if x.startswith("before-update-"))
+        self.run_("restore", old, "--user-said-yes")
+        self.assertTrue(self.run_("family", k)["person"]["maybe_living"])
 
     def test_recorded_birth_goes_before_the_age_of_the_parents(self):
-        recent, old = H.today().year - H.LIVING_YEARS + 5, H.today().year - H.LIVING_YEARS - H.PARENT_AGE - 5
+        recent, old = H.today().year - H.LIVING_YEARS + 5, H.today().year - H.LIVING_YEARS - 50 - 5
         living = lambda i: self.run_("family", i)["person"]["maybe_living"]
         p = self.person("Father", "--birth", str(old))["id"]            # older than 50 at this birth: rare, but it happens
-        for birth, protected in ((str(recent), True), (f"abt {recent}", True), (f"nach {recent}", True), (f"{recent}er", True), (f"{recent}-{recent + 5}", True), (f"bef {recent}", False), ("", False)):
+        for birth, protected in ((str(recent), True), (f"abt {recent}", True), (f"nach {recent}", True), (f"{recent}er", True), (f"{recent}-{recent + 5}", True), (f"bef {recent}", True), (f"bef {recent - 10}", False), ("", True)):
             k = self.person("Kid", *(["--birth", birth] if birth else []))["id"]
             self.run_("relate", "parent", p, k, "--origin", "x")
             self.assertEqual(living(k), protected, birth)
@@ -2531,10 +2593,10 @@ class LongDead(Base):
         ged.write_text(f"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME A /X/\n1 BIRT\n2 DATE {old}\n0 @I2@ INDI\n1 NAME B /X/\n1 BIRT\n2 DATE {recent}\n"
                        "0 @I3@ INDI\n1 NAME C /X/\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n1 CHIL @I3@\n0 TRLR\n", "utf-8")
         people = H.read_gedcom(ged)[0]
-        self.assertEqual([people[x]["living"] for x in sorted(people)], [False, True, False])
-        self.assertEqual(self.run_("gedcom", str(ged), "--save", "--as-new")["maybe_living"], 1)
+        self.assertEqual([people[x]["living"] for x in sorted(people)], [False, True, True])
+        self.assertEqual(self.run_("gedcom", str(ged), "--save", "--as-new")["maybe_living"], 2)
         ids = {n: i for i, n in self.sql("SELECT id,name FROM person WHERE origin LIKE 'gedcom:%'")}
-        self.assertEqual([living(ids[n]) for n in ("A X", "B X", "C X")], [False, True, False])          # as the file says; C has no date there: 50 years
+        self.assertEqual([living(ids[n]) for n in ("A X", "B X", "C X")], [False, True, True])
 
     def sql(self, *a):
         db = sqlite3.connect(os.path.join(self.dir, "research.db"))
@@ -2575,7 +2637,7 @@ class LongDead(Base):
         self.run_("gedcom", f, "--save")
         ids = {n.split()[0]: i for i, n in self.sql("SELECT id,name FROM person")}
         living = lambda n: self.run_("family", ids[n])["person"]["maybe_living"]
-        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, False, True, True])
+        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, True, True, True])
         self.sql("UPDATE person SET birth=NULL,birth_place=NULL,file_dates=NULL WHERE name<>'Father X'")        # as 0.7.0 saved it
         self.run_("person-set", ids["Own"], "--field", "birth", "--value", "1937", "--reason", "x")
         self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, True, True, True])      # nobody knows what was left out
@@ -2583,17 +2645,19 @@ class LongDead(Base):
         self.assertEqual(self.sql("SELECT birth,birth_place FROM person WHERE id=?", (ids["Liv"],)), [("1936", "Town")])
         self.assertEqual(self.sql("SELECT birth FROM person WHERE id=?", (ids["Own"],)), [("1937",)])             # the user's own entry stays
         self.assertEqual(self.sql("SELECT birth FROM person WHERE id=?", (ids["Hidden"],)), [(None,)])
-        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, False, True, True])
+        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, True, True, True])
 
     def test_event_of_a_refuted_person_counts_no_longer(self):
         p, kid = self.person("Eva")["id"], self.person("Kid")["id"]
         self.run_("relate", "parent", p, kid, "--origin", "x")
         self.run_("person-event", p, "--event", "married", "--date", "1840", "--search", self.find_(p), "--user-said-yes")
-        self.assertFalse(self.run_("family", kid)["person"]["maybe_living"])
+        self.assertFalse(self.run_("family", p)["person"]["maybe_living"])
+        self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
         self.run_("refute", "person", p, "--reason", "wrong Eva")
         self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
         self.run_("refute", "person", p, "--reason", "x", "--undo")
-        self.assertFalse(self.run_("family", kid)["person"]["maybe_living"])
+        self.assertFalse(self.run_("family", p)["person"]["maybe_living"])
+        self.assertTrue(self.run_("family", kid)["person"]["maybe_living"])
 
     def test_event_counts_only_as_long_as_its_find_is_good(self):
         p, kid = self.person("Eva")["id"], self.person("Kid")["id"]
@@ -2602,13 +2666,13 @@ class LongDead(Base):
         f = self.run_("log", "--question", q, "--source", self.yellow(), "--result", "found", "--link", "https://archive.example/r", "--seen", "index", "--index-kind", "register")["id"]
         self.run_("person-event", p, "--event", "married", "--date", "1840", "--search", f, "--user-said-yes")
         living = lambda: [self.run_("family", i)["person"]["maybe_living"] for i in (p, kid)]
-        self.assertEqual(living(), [False, False])
+        self.assertEqual(living(), [False, True])
         self.run_("original", f, "--why", "offline", "--index-kind", "tree")            # it was only a copied tree
         self.assertEqual(living(), [True, True])
         self.run_("person-add", "--name", "Other", "--origin", "x"), self.run_("relate", "parent", p, self.person("Kid 2")["id"], "--origin", "x")
         self.assertEqual(living(), [True, True])
         self.run_("original", f, "--why", "offline", "--index-kind", "register")
-        self.assertEqual(living(), [False, False])
+        self.assertEqual(living(), [False, True])
         self.run_("clarify-answer", f"search:{f}", "--reading", "married 18[?]0", "--user-said-yes")
         self.assertEqual(living(), [True, True])
 

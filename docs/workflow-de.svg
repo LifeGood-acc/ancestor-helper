@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="388" viewBox="0 0 1400 388" font-family="Arial, sans-serif">
+  <title>Wer waren die Eltern meiner Urgroßmutter?</title>
+  <rect width="1400" height="388" fill="#f3eadb"/>
+  <text x="42" y="49" font-size="22" font-weight="700" fill="#685836">BEISPIELFRAGE</text>
+  <text x="40" y="103" font-size="44" font-weight="700" fill="#133b34">Wer waren die Eltern meiner Urgroßmutter?</text>
+  <g transform="translate(32 138)">
+    <rect width="322" height="218" rx="18" fill="#fffaf0" stroke="#c8b99a" stroke-width="2"/>
+    <circle cx="40" cy="40" r="22" fill="#185145"/>
+    <text x="33" y="48" font-size="24" font-weight="700" fill="#fffaf0">1</text>
+    <text x="20" y="99" font-size="29" font-weight="700" fill="#153c35">Dein Startpunkt</text>
+    <text x="20" y="137" font-size="25" font-weight="400" fill="#4e493e">Du nennst ihren Namen</text>
+    <text x="20" y="167" font-size="25" font-weight="400" fill="#4e493e">und einen Ort oder ein</text>
+    <text x="20" y="197" font-size="25" font-weight="400" fill="#4e493e">ungefähres Geburtsjahr.</text>
+  </g>
+  <g transform="translate(370 138)">
+    <rect width="322" height="218" rx="18" fill="#fffaf0" stroke="#c8b99a" stroke-width="2"/>
+    <circle cx="40" cy="40" r="22" fill="#185145"/>
+    <text x="33" y="48" font-size="24" font-weight="700" fill="#fffaf0">2</text>
+    <text x="20" y="99" font-size="29" font-weight="700" fill="#153c35">Quellen suchen</text>
+    <text x="20" y="137" font-size="25" font-weight="400" fill="#4e493e">Die KI sucht nach</text>
+    <text x="20" y="167" font-size="25" font-weight="400" fill="#4e493e">passenden Geburts-</text>
+    <text x="20" y="197" font-size="25" font-weight="400" fill="#4e493e">oder Taufeinträgen.</text>
+  </g>
+  <g transform="translate(708 138)">
+    <rect width="322" height="218" rx="18" fill="#fffaf0" stroke="#c8b99a" stroke-width="2"/>
+    <circle cx="40" cy="40" r="22" fill="#185145"/>
+    <text x="33" y="48" font-size="24" font-weight="700" fill="#fffaf0">3</text>
+    <text x="20" y="99" font-size="29" font-weight="700" fill="#153c35">Angaben prüfen</text>
+    <text x="20" y="137" font-size="25" font-weight="400" fill="#4e493e">Passen Name, Ort und</text>
+    <text x="20" y="167" font-size="25" font-weight="400" fill="#4e493e">Jahr? Welche Eltern</text>
+    <text x="20" y="197" font-size="25" font-weight="400" fill="#4e493e">nennt der Eintrag?</text>
+  </g>
+  <g transform="translate(1046 138)">
+    <rect width="322" height="218" rx="18" fill="#fffaf0" stroke="#c8b99a" stroke-width="2"/>
+    <circle cx="40" cy="40" r="22" fill="#185145"/>
+    <text x="33" y="48" font-size="24" font-weight="700" fill="#fffaf0">4</text>
+    <text x="20" y="99" font-size="29" font-weight="700" fill="#153c35">Dokumentieren</text>
+    <text x="20" y="137" font-size="25" font-weight="400" fill="#4e493e">Das lokale Buch hält</text>
+    <text x="20" y="167" font-size="25" font-weight="400" fill="#4e493e">Quellen, Widersprüche</text>
+    <text x="20" y="197" font-size="25" font-weight="400" fill="#4e493e">und offene Fragen fest.</text>
+  </g>
+</svg>

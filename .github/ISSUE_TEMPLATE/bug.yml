@@ -1,0 +1,37 @@
+name: Bug report / Fehler melden
+description: Report a problem using fictional data. / Melde einen Fehler mit erfundenen Daten.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use invented examples only. Leave out personal data, research files, private links, local paths and credentials.
+
+        Dieses Issue ist öffentlich. Nutze nur erfundene Beispiele. Lass persönliche Daten, Forschungsdateien, private Links, lokale Pfade und Zugangsdaten weg.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / Umgebung
+      description: Operating system, Python, Ancestor Helper version / Betriebssystem, Python, Ahnenhelfer-Version
+      placeholder: macOS, Python 3.12, Ancestor Helper 0.8.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Schritte zum Nachstellen
+      description: Use fictional people and places. / Erfinde alle Personen und Orte.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result / Erwartetes Ergebnis
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Actual result / Tatsächliches Ergebnis
+      description: Remove private details from messages. / Entferne private Angaben aus Fehlermeldungen.
+    validations:
+      required: true

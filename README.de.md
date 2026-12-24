@@ -1,123 +1,49 @@
-<p align="center">
-  <img src="docs/hero-de.png" alt="Ancestor Helper — Ahnenforschung mit KI: Quellen, Forschungsbuch und Nachweise" width="100%">
-</p>
+[English](README.md) · **Deutsch** · [Leitfaden](docs/guide.de.md) · [Installation](INSTALL.de.md) · [MIT](LICENSE)
 
-<p align="center"><a href="README.md">English</a> · <b>Deutsch</b></p>
-<p align="center">Python 3.9+ · Nur Standardbibliothek · <a href="LICENSE">MIT-Lizenz</a> · Vorabversion</p>
+# Ancestor Helper
 
-# Ahnenhelfer
+Mit dem Ahnenhelfer kann dein KI-Assistent historische Quellen zur Familiengeschichte suchen und Einträge vergleichen. Mit der lokalen Version kannst du Fundstellen, Hinweise und offene Fragen in einem Forschungsbuch festhalten.
 
-Der Ahnenhelfer macht deine KI zum Begleiter bei der Familienforschung. Du erzählst, wen du suchst. Er hilft, historische Unterlagen zu finden, Funde zu bewerten und ein lokales Forschungsbuch zu führen. Belegte Einträge, Hinweise, Familienerzählungen und Widersprüche bleiben unterscheidbar.
+![Ancestor Helper – Ahnenforschung mit KI](docs/hero-de.svg)
 
-## Schnellstart
+## Ausprobieren
 
-**Du nutzt ein KI-Programm mit dauerhaftem lokalem Dateizugriff** (zum Beispiel Codex oder Claude Code)? Gib ihm diesen Satz:
+**Im Chat mit Websuche** kopierst du die [Chat-Fassung](ancestor-helper/references/try-it.de.md) ab der Trennlinie in ein neues Gespräch. So kannst du die Methode ohne Installation ausprobieren. Es entsteht kein dauerhaftes Forschungsbuch.
 
-```text
-Installiere diesen Skill: https://github.com/LifeGood-acc/ancestor-helper
-```
-
-Öffne anschließend einen neuen Chat:
+**Mit lokalem Forschungsbuch** brauchst du ein KI-Programm mit dauerhaftem Dateizugriff und der Möglichkeit, Python ab 3.9 auszuführen. Das Skript nutzt nur die Python-Standardbibliothek. Gib deinem Assistenten diesen Auftrag.
 
 ```text
-Hilf mir, meine Vorfahren zu finden.
+Installiere den Skill aus https://github.com/LifeGood-acc/ancestor-helper gemäß INSTALL.de.md.
 ```
 
-Nenne einen Namen und ein ungefähres Jahr oder einen Ort. Wähle **Standard**, um schnell zu starten, oder passe Suchumfang, Quellenfreigaben, Stärke der verfolgten Hinweise und deinen eigenen Aufwand an. Der Standardmodus erteilt keine zusätzlichen Archivfreigaben.
+Öffne danach einen neuen Chat. Ersetze die Platzhalter. Zusätzlich zum Namen reicht ein Ort oder ein ungefähres Jahr.
 
-- Zum Aktualisieren: `Aktualisiere den Ahnenhelfer: https://github.com/LifeGood-acc/ancestor-helper`
-- Das lokale Forschungsbuch benötigt Python ab Version 3.9. Siehe [Installationsanleitung](INSTALL.de.md).
-- Nur ein Chat ohne dauerhaft verfügbaren Dateizugriff? Kopiere die [Chat-Fassung](ancestor-helper/references/try-it.de.md) in ein neues Gespräch. Sie unterstützt die öffentliche Websuche, führt aber keine dauerhafte lokale Datenbank.
+> Ich suche die Eltern von [Name] aus [Ort], geboren um [Jahr]. Starte mit Standard.
 
-## So funktioniert die Forschung
+Im Standardmodus verfolgt der Assistent gute und unsichere Hinweise. Er nutzt eindeutig erlaubte Zugänge und kann dich um einzelne Handgriffe bitten. Anfragen an Ämter kommen erst infrage, wenn andere Wege ausgeschöpft sind. Das Tageslimit beginnt bei 30 Seiten je Host. Du kannst die Einstellungen anpassen.
 
-![Forschungsablauf: Ausgangspunkt, Quellen finden, Belege bewerten, Ergebnisse dokumentieren](docs/workflow-de.png)
+## So funktioniert die lokale Version
 
-1. **Bekanntes festhalten.** Namen, Daten, Orte, Familienerzählungen und die Forschungsfrage.
-2. **Passende Quellen finden.** Historische Grenzen, Namensvarianten, Sprachen, Geschwister und andere Verwandte berücksichtigen.
-3. **Prüfen, was der Eintrag tatsächlich belegt.** Unabhängige Merkmale vergleichen und Widersprüche festhalten.
-4. **Arbeit dokumentieren.** Treffer, ergebnislose Suchen, unlesbare Seiten, fehlende Bände, Belege und nächste Schritte festhalten.
+![Wer waren die Eltern meiner Urgroßmutter? Nenne ihren Namen und einen Ort oder ein ungefähres Geburtsjahr. Die KI sucht Geburts- oder Taufeinträge und prüft die Angaben. Quellen, Widersprüche und offene Fragen bleiben im lokalen Forschungsbuch.](docs/workflow-de.svg)
 
-Die KI recherchiert und interpretiert die Unterlagen. Das lokale Python-Skript speichert Daten, prüft Regeln und unterstützt die Bewertung. Es ersetzt keinen professionellen Genealogen und garantiert nicht, dass benötigte Archivunterlagen verfügbar sind.
+Ein Name im Register ist ein Hinweis. Ob der Eintrag zu deiner Familie gehört, muss geprüft werden. Der Assistent kann dazu Ort, Zeit und Angehörige vergleichen und Widersprüche festhalten.
 
-## Funktionen
+## Mit vorhandenen Daten weiterarbeiten
 
-| Bereich | Was der Helfer unterstützt |
-| --- | --- |
-| Quellensuche | Archive, Register, Zeitungen, Ortschroniken und Zweitschriften |
-| Namen und Orte | Historische Ortsnamen, mehrsprachige Einträge und Schreibvarianten |
-| Forschungsbuch | Personen, Beziehungen, Fragen, Quellen, ergebnislose Suchen und Hypothesen |
-| Nichts doppelt lesen | Warnt vor dem Lesen, wenn Bilder eines Films oder Bandes schon gelesen sind, auch zu einer anderen Frage, und nennt die damals gesuchten Familiennamen; für einen zweiten Blick genügt ein Grund |
-| Belegbewertung | Originale, dokumentierte Registerindizes/Transkriptionen, kopierte Stammbäume und unklare Hinweise unterscheiden |
-| Veröffentlichungsprüfung | Unbelegte Angaben, klare zeitliche Widersprüche und unsichere Lesungen erkennen |
-| Vorhandene Stammbäume | GEDCOM-Vorschau und Import, auch mit Heiraten; verschiedene Personen getrennt halten |
-| Ahnenliste | Nummerierte Vorfahren einer Person: welche Verbindungen gestützt oder nur erschlossen sind und wo der Stammbaum noch endet |
-| Schwache Stellen | Unbelegte Verbindungen, sortiert nach der Zahl der Vorfahren dahinter |
-| Weniger Rückfragen | Alle fehlenden Zustimmungen einmal vor dem Start; ein Ja kann für mehrere oder alle unklaren Archive gelten |
-| Mehrere Hilfsagenten | Jeder arbeitet in einer Kopie des Forschungsbuchs, `merge` führt alles ohne Überschreiben zusammen und zeigt, was zu prüfen ist und welche Bilder doppelt gelesen wurden |
-| Deine Daten | Lokales SQLite-Forschungsbuch, Backups, CSV-Export, HTML-Übersicht und GEDCOM-Export für andere Stammbaumprogramme (nur gestützte Einträge oder alles mit markierten Hinweisen) |
+- **Stammbaum vorhanden?** Lass dir eine GEDCOM-Datei vor dem Import als Vorschau zeigen. Prüfe anschließend, welche unsichere Verbindung besonders viele Vorfahren betrifft.
+- **Forschung fortsetzen?** Das lokale Forschungsbuch speichert Personen, Fragen, Fundstellen und Widersprüche in SQLite. Vor erneutem Lesen sieht der Assistent, welche Bilder bereits geprüft wurden.
+- **Ergebnisse weitergeben?** Prüfe zuerst offene Belege und möglicherweise lebende Personen. Du kannst eine HTML-Übersicht, CSV-Dateien oder einen GEDCOM-Export erstellen. Sichere neben der Datenbank auch den Ordner `evidence/`.
 
-## Belege und verantwortungsvolle Forschung
+Im [Leitfaden](docs/guide.de.md) findest du Beispiele für Quellen, die Bewertung von Belegen und die Sicherung deines Forschungsbuchs.
 
-| Fund | Wie er eingeordnet wird |
-| --- | --- |
-| Originaleintrag | Stärkster Beleg, wenn gelesen, zitiert und eine Kopie gesichert wurde, soweit erlaubt |
-| Konkreter Registerindex oder Transkription | Dokumentierte Information aus zweiter Hand; entsprechend kennzeichnen und Original suchen |
-| Kopierter Stammbaum, Bandsignatur oder unbekannter Index | Hinweis, keine veröffentlichungsreife Angabe |
-| Familienerzählung | Festhalten, von wem sie stammt; vom Archivbeleg unterscheiden |
-| Widerspruch oder unsichere Beziehung | Im Forschungsbuch behalten; vor Veröffentlichung klären |
+## Grenzen und Privatsphäre
 
-Ein Eintrag zu einer Person belegt nicht automatisch alle ihre Angaben. Prüfe die konkrete Beziehung, das Datum oder den Ort vor der Veröffentlichung. Zeitprüfungen erkennen klare Widersprüche in eindeutig angegebenen Jahren (zum Beispiel eine Mutter, die vor der Geburt starb), nicht sämtliche genealogischen Fehler.
+Die KI sucht und liest. Das Python-Skript verwaltet das Buch und prüft Regeln. Die Suchmöglichkeiten hängen von deinem Programm und dem Archiv ab. Die [Methode](ancestor-helper/references/method.de.md) berücksichtigt historische Grenzen und Sprachen. Erprobt wurde sie vor allem in Europa.
 
-### Was der Helfer darf und was nicht
+Das Buch liegt lokal. Dein KI-Anbieter kann Inhalte verarbeiten, die du ihm schickst. Teile möglichst wenige Angaben zu lebenden Personen und keine Ausweise oder Bankunterlagen. Passwörter und Captchas bleiben bei dir. Beachte die [Zugangsregeln der Quellen](ancestor-helper/references/sources.de.md). Bei gesperrtem automatischem Zugriff nutze den manuellen Weg.
 
-- Er bevorzugt Quellen mit eindeutig erlaubtem Zugriff und respektiert Archivregeln, Zugriffslimits, Anmeldeanforderungen und Sperren.
-- Archive, die Programme weder erlauben noch verbieten, durchsucht er nur nach deinem Ja. Seiten, die Programme verbieten (etwa FamilySearch, Ancestry oder MyHeritage), bekommst du als vorbereitete Links, außer du erlaubst eine Seite ausdrücklich auf eigenes Risiko.
-- Grenzen wie Seiten pro Tag legst du fest. Der Assistent soll keine eigenen erfinden.
-- Wer keine Daten hat, gilt als vielleicht lebend. Der Helfer nennt dann die Angabe, die das klärt; ein belegtes Ereignis wie die Heirat eines Kindes 1858 genügt und bleibt als erschlossen gekennzeichnet.
-- Er sucht nicht nach aktuellen Kontaktdaten, Adressen oder Social-Media-Profilen lebender Personen.
-- Der Nutzer entscheidet über die Forschung zu möglicherweise lebenden Personen im Rahmen erlaubter genealogischer Quellen. Passwörter und Captchas bleiben beim Nutzer.
-- Das Skript prüft lokale Regeln, kann eine KI aber nicht bei jeder Handlung dazu zwingen. Der Assistent bleibt für die Einhaltung der Quellen- und Datenschutzregeln verantwortlich.
-- Das Forschungsbuch bleibt im gewählten lokalen Ordner. Inhalte, die du deinem KI-Anbieter sendest, können dort verarbeitet werden. Bitte keine Ausweise oder Bankunterlagen übermitteln.
+## Zum Projekt
 
-## Familienforschung weltweit
+[Installation und Updates](INSTALL.de.md) · [Deutsche Referenz](ancestor-helper/references/README.de.md) · [Beiträge und Tests](CONTRIBUTING.de.md) · [Lizenzen](LICENSES.md) · [Drittprojekte](THIRD-PARTY.de.md)
 
-Die Methode beginnt mit dem Ort, dem Jahr, der damaligen Zuständigkeit und der Frage, wer dort Unterlagen geführt hat. Quellen unterscheiden sich erheblich zwischen Ländern und Gemeinschaften.
-
-| Region | Typische Ausgangspunkte |
-| --- | --- |
-| Deutschland, Österreich, Schweiz | Kirchenbücher, Standesamt, Familienregister, alte Schriften |
-| Mittel- und Osteuropa | Mehrsprachige Kirchenbücher, Grenzänderungen, Umsiedlungsakten |
-| Südeuropa | Standes- und Kirchenregister, regionale Namensregeln |
-| Nordeuropa | Kirchenbücher, Haushaltslisten, Patronyme |
-| Großbritannien, Irland, Nordamerika, Australien | Volkszählungen, Kirchenbücher, Testamente, Einwanderungsakten |
-| Lateinamerika | Kirchen- und Standesregister, Migration und Familienbücher |
-| Weitere Regionen und Gemeinschaften | Sippenbücher, mündliche Überlieferung und regional relevante Unterlagen |
-
-Die Methode ist international; in der Praxis wurde sie bisher vorwiegend an europäischen Familien erprobt. Unterlagen können offline, privat, nicht verfügbar oder unvollständig sein.
-
-## Projektstruktur
-
-| Pfad | Zweck |
-| --- | --- |
-| [Skill-Anweisungen](ancestor-helper/references/skill.de.md) | Deutsche Übersicht der Anweisungen für die KI; technisches Original verlinkt |
-| [`ancestor-helper/scripts/helper.py`](ancestor-helper/scripts/helper.py) | Lokales Forschungsbuch und Regelprüfung |
-| [Referenzmaterial auf Deutsch](ancestor-helper/references/README.de.md) | Suchmethode, Quellen und Chat-Fassung |
-| [`tests/`](tests) | Automatisierte Offline-Tests mit erfundenen Testdaten |
-| [`docs/`](docs) | Dokumentationsgrafiken |
-| [`INSTALL.de.md`](INSTALL.de.md) | Installation und Updates |
-| [`CONTRIBUTING.de.md`](CONTRIBUTING.de.md) | Entwicklung und Beiträge |
-
-## Entwicklung
-
-Im Hauptordner des Repositorys:
-
-```sh
-python3 -I -B tests/test_helper.py
-```
-
-Das Projekt nutzt ausschließlich die Python-Standardbibliothek. Die Tests laufen ohne echte Archivzugriffe.
-
-Du hast ein Problem oder einen fehlenden Forschungsfall gefunden? Erstelle ein Issue mit einem kleinen **erfundenen** Beispiel und dem erwarteten Verhalten.
-
-[Installation](INSTALL.de.md) · [Forschungsmethode](ancestor-helper/references/method.de.md) · [Mitwirken](CONTRIBUTING.de.md) · [MIT-Lizenz](LICENSE) · [Fremde Projekte](THIRD-PARTY.de.md)
+Melde Fehler mit erfundenen Beispielen. Die [Offline-Tests](CONTRIBUTING.de.md) prüfen die Dokumentation, den kopierten Skill und das Forschungsbuch.
