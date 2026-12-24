@@ -50,7 +50,7 @@ Then:
    - `relate parent A B --origin …` (A is the parent of B); `relate spouse A B --origin … [--date … --place …]` for a marriage. A `warning` in the answer means that something speaks against it: tell the user, check it before you build on it.
    - `question-add --person ID --text …`. Put the question on the known, dead person ("parents of Anna?"), never on a placeholder for someone unknown. Is the only known child alive (the user's mother)? One yes, then `release` her and ask about her parents.
    - Died, but recent or no dates: if the user said so, do not ask again; add `--deceased --user-said-yes`.
-   - Tree file: `gedcom FILE`, show the numbers, then `gedcom FILE --save`.
+   - Tree file: `gedcom FILE`, show the numbers, then `gedcom FILE --save`. Birth dates of people who may be alive stay in the book, but are not shown. Saved with a version before 0.8.0? Save the same file again: it adds the dates that were left out then.
 
 Other settings, only when the user wants something different: `setting minutes 30|until_answer`, `setting scope question|siblings|family`, `setting report end|each`, `setting error_pause_minutes 5`, `setting delay_seconds 0` (pause between pages, 0 = none), `setting pages_per_day 30|none` (more, or `none` = no limit, needs `--user-said-yes`; never suggest it yourself), `setting second_backup FOLDER|none`.
 

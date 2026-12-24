@@ -412,7 +412,7 @@ class Files(Base):
         self.assertEqual(self.run_("status")["persons"], 3)
         db = sqlite3.connect(os.path.join(self.dir, "research.db"))
         self.assertEqual(db.execute("SELECT name,birth,birth_place,deceased FROM person ORDER BY id").fetchall(),
-                         [("Väinö Mäkelä", "3 MAR 1880", "Grünfeld, Württemberg", 0), ("Liv Ing", None, None, 0), ("Dead One", None, None, 1)])
+                         [("Väinö Mäkelä", "3 MAR 1880", "Grünfeld, Württemberg", 0), ("Liv Ing", "1990", "Oslo", 0), ("Dead One", None, None, 1)])
         self.assertEqual(db.execute("SELECT kind,a,b FROM relation").fetchall(), [("parent", 1, 2)])
         db.close()
         self.assertTrue(self.run_("family", 1)["children"][0]["maybe_living"])
@@ -440,7 +440,8 @@ class Review(Base):
         for i, (tail, birth) in enumerate((("1 DEAT N", "1995"), ("1 DEAT", "1988"), ("1 BURI", "1990"), ("1 DEAT Y", "1992"), ("1 RESN privacy", "1800"), ("1 DEAT\n2 DATE AFT 1900", "1990"))):
             body += f"0 @I{i}@ INDI\n1 NAME N{i} /X/\n{tail}\n1 BIRT\n2 DATE {birth}\n2 PLAC Home\n"
         self.run_("gedcom", self.ged(body), "--save")
-        self.assertEqual(self.rows("SELECT DISTINCT birth,birth_place,death,deceased FROM person"), [(None, None, None, 0)])
+        self.assertEqual(self.rows("SELECT birth,birth_place,death,deceased FROM person ORDER BY id"),
+                         [(y, "Home", None, 0) for y in ("1995", "1988", "1990", "1992")] + [(None, None, None, 0), ("1990", "Home", None, 0)])      # the fifth is marked as private in the file
         body = "0 @A@ INDI\n1 NAME A /X/\n1 BIRT\n2 DATE 1950\n1 DEAT\n2 DATE 2001\n0 @B@ INDI\n1 NAME B /X/\n1 CHR\n2 DATE 3 FEB 1741\n2 PLAC Kirche, Ort\n"
         self.run_("gedcom", self.ged(body, "u.ged"), "--save", "--as-new")
         self.assertEqual(self.rows("SELECT birth,birth_place FROM person WHERE name IN('A X','B X')"), [("1950", None), ("3 FEB 1741", "Kirche, Ort")])
@@ -2531,13 +2532,58 @@ class LongDead(Base):
                        "0 @I3@ INDI\n1 NAME C /X/\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n1 CHIL @I3@\n0 TRLR\n", "utf-8")
         people = H.read_gedcom(ged)[0]
         self.assertEqual([people[x]["living"] for x in sorted(people)], [False, True, False])
-        self.run_("gedcom", str(ged), "--save", "--as-new")             # B is saved without the date, which must not make B count as dead
-        with sqlite3.connect(os.path.join(self.dir, "research.db")) as db:
-            i, birth = db.execute("SELECT id,birth FROM person WHERE name='B X'").fetchone()
-        db.close()
-        self.assertIsNone(birth), self.assertTrue(living(i))
-        self.run_("person-add", "--name", "Other", "--origin", "x"), self.run_("relate", "parent", self.person("Y", "--birth", "1800")["id"], self.person("Z")["id"], "--origin", "x")
-        self.assertTrue(living(i))                                      # worked out again, still protected
+        self.assertEqual(self.run_("gedcom", str(ged), "--save", "--as-new")["maybe_living"], 1)
+        ids = {n: i for i, n in self.sql("SELECT id,name FROM person WHERE origin LIKE 'gedcom:%'")}
+        self.assertEqual([living(ids[n]) for n in ("A X", "B X", "C X")], [False, True, False])          # as the file says; C has no date there: 50 years
+
+    def sql(self, *a):
+        db = sqlite3.connect(os.path.join(self.dir, "research.db"))
+        try:
+            with db:
+                return db.execute(*a).fetchall()
+        finally:
+            db.close()
+
+    def tree(self, *people):
+        """A father born 1876 and his children: (name, lines of the birth)."""
+        body = "0 @F@ INDI\n1 NAME Father /X/\n1 BIRT\n2 DATE 1876\n" + "".join(f"0 @K{i}@ INDI\n1 NAME {n} /X/\n{b}" for i, (n, b) in enumerate(people))
+        path = Path(self.t.name, "family.ged")
+        path.write_text(f"0 HEAD\n1 CHAR UTF-8\n{body}0 @FA@ FAM\n1 HUSB @F@\n" + "".join(f"1 CHIL @K{i}@\n" for i in range(len(people))) + "0 TRLR\n", "utf-8")
+        return str(path)
+
+    def test_tree_file_keeps_dates_of_the_living_inside_the_book(self):
+        birth = "1 BIRT\n2 DATE 17 FEB 1991\n2 PLAC Secretville\n"
+        r = self.run_("gedcom", self.tree(("Liv", birth), ("Chris", birth.replace("BIRT", "CHR"))), "--save")
+        self.assertIn("may still be alive", r["message"])
+        rows = self.sql("SELECT id,birth,birth_place,note FROM person WHERE name IN('Liv X','Chris X') ORDER BY id")
+        self.assertEqual([x[1:3] for x in rows], [("17 FEB 1991", "Secretville")] * 2)
+        self.assertIsNone(rows[0][3]), self.assertIn("christening date", rows[1][3])
+        q = self.run_("question-add", "--person", rows[0][0], "--text", "x?")["id"]
+        self.assertEqual(self.gate(self.yellow(), q)["code"], "LIVING")
+        shown = [self.run_("family", rows[0][0]), self.run_("family", 1), self.run_("gedcom", self.tree(("Liv", birth)), ok=None)]
+        self.assertTrue(shown[0]["person"]["maybe_living"])
+        for cmd in (["status"], ["preflight"], ["publish-check"], ["clarify"], ["export"], ["overview"], ["ancestors", rows[0][0]], ["weak-links", rows[0][0]], ["gedcom-export"], ["gedcom-export", "--all"], ["find", "Liv"], ["find", "Secretville"]):
+            shown.append(self.run_(*cmd, ok=None))
+        out = json.dumps(shown, ensure_ascii=False)
+        files = [f for f in Path(self.dir).rglob("*") if f.is_file() and f.suffix in (".csv", ".ged", ".html", ".md", ".txt", ".json")]
+        self.assertTrue({".csv", ".ged", ".html"} <= {f.suffix for f in files})
+        for text in [out] + [f.read_text("utf-8-sig") for f in files]:
+            self.assertNotIn("1991", text), self.assertNotIn("Secretville", text)
+
+    def test_tree_saved_by_an_older_version(self):
+        f = self.tree(("Liv", "1 BIRT\n2 DATE 1936\n2 PLAC Town\n"), ("None", ""), ("Own", "1 BIRT\n2 DATE 1936\n"), ("Hidden", "1 RESN privacy\n1 BIRT\n2 DATE 1936\n"))
+        self.run_("gedcom", f, "--save")
+        ids = {n.split()[0]: i for i, n in self.sql("SELECT id,name FROM person")}
+        living = lambda n: self.run_("family", ids[n])["person"]["maybe_living"]
+        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, False, True, True])
+        self.sql("UPDATE person SET birth=NULL,birth_place=NULL,file_dates=NULL WHERE name<>'Father X'")        # as 0.7.0 saved it
+        self.run_("person-set", ids["Own"], "--field", "birth", "--value", "1937", "--reason", "x")
+        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, True, True, True])      # nobody knows what was left out
+        self.run_("gedcom", f, "--save")
+        self.assertEqual(self.sql("SELECT birth,birth_place FROM person WHERE id=?", (ids["Liv"],)), [("1936", "Town")])
+        self.assertEqual(self.sql("SELECT birth FROM person WHERE id=?", (ids["Own"],)), [("1937",)])             # the user's own entry stays
+        self.assertEqual(self.sql("SELECT birth FROM person WHERE id=?", (ids["Hidden"],)), [(None,)])
+        self.assertEqual([living(n) for n in ("Liv", "None", "Own", "Hidden")], [True, False, True, True])
 
     def test_event_of_a_refuted_person_counts_no_longer(self):
         p, kid = self.person("Eva")["id"], self.person("Kid")["id"]

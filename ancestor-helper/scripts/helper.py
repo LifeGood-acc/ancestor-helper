@@ -87,7 +87,7 @@ HYPO_STATES = ("open", "likely", "refuted", "proven")
 INDEX_KINDS = ("register", "transcription", "tree", "unknown")
 # Added in 0.6.0 and 0.8.0 (search, concluded_from), also to older research books: (table, column).
 COLUMNS = (("book", "volume"), ("person", "surname"), ("relation", "married"), ("relation", "married_place"),
-           ("search", "volume"), ("search", "images"), ("search", "names"), ("person", "concluded_from"))
+           ("search", "volume"), ("search", "images"), ("search", "names"), ("person", "concluded_from"), ("person", "file_dates"))
 READERS = ("self", "agent", "user")     # who read the record: the helper itself, a helper agent (subagent, worker), the user
 # Marks of an unsure reading or guess. Such text never goes into an online tree.
 UNSURE = re.compile(r"\[\?\]|\?|\b(unsicher|vermutlich|wahrscheinlich|unklar|fraglich|probably|possibly|perhaps|unclear|uncertain|unsure)\b", re.I)
@@ -226,7 +226,7 @@ def infer(db):
             events[e["person"]] = y, f"{e['kind']} {e['date']} (event {e['id']}, search {e['search']})"
     late = latest_births(people, died, [(r["a"], r["b"]) for r in db.execute("SELECT a,b FROM relation WHERE kind='parent' AND refuted IS NULL")],
                          {i: y for i, (y, _) in events.items()}, {i: everybody[i]["birth"] for i in people},
-                         {i for i in people if (everybody[i]["origin"] or "").startswith("gedcom:") and not everybody[i]["birth"]})
+                         {i for i in people if (everybody[i]["origin"] or "").startswith("gedcom:") and not everybody[i]["birth"] and not everybody[i]["file_dates"]})
     db.execute("UPDATE person SET latest_birth=NULL, concluded_from=NULL")
     db.executemany("UPDATE person SET latest_birth=?, concluded_from=? WHERE id=?", [(y, events[i][1] if i in events and events[i][0] == y else None, i) for i, y in late.items()])
 
@@ -235,7 +235,7 @@ def latest_births(people, died, links, known=(), born=(), left_out=()):
     """Latest possible birth year: parents are at least 12 years older than a child, children are born in a parent's lifetime, at PARENT_AGE at the latest.
 
     born: the recorded birth dates. They go before what the relatives suggest: a father may have been older.
-    left_out: from a tree file without a birth date. It may have been left out because this person may be alive, so allow for 90 years."""
+    left_out: from a tree file whose birth date was not taken over (before 0.8.0, or marked as private there): allow for 90 years as before."""
     low = {i: year_min(text) if re.search(r"\d", text or "") else 0 for i, text in dict(born).items()}
     first = {i: 9999 if y is None else y for i, y in low.items()}
     late, changed, rounds = dict(known), True, 0
@@ -2546,6 +2546,19 @@ def same_tree(db, name, people):
     return None
 
 
+def late_dates(db, pid, p, keep):
+    """The same tree file again: add the birth that versions before 0.8.0 left out for people who may be alive. What the user entered or removed stays."""
+    was = row(db, "person", pid)
+    if was["file_dates"] or was["refuted"] or norm(was["name"]) != norm(p.get("name") or "?"):
+        return
+    for k in ("birth", "birth_place"):
+        if keep[k] and not was[k] and not db.execute("SELECT 1 FROM history WHERE tbl='person' AND row=? AND field=?", (pid, k)).fetchone():
+            change(db, "person", pid, k, keep[k], "from the tree file, read again")
+            if REALLY[k] in (keep["note"] or ""):
+                change(db, "person", pid, "note", " ".join(x for x in (row(db, "person", pid)["note"], REALLY[k]) if x), "from the tree file, read again")
+    db.execute("UPDATE person SET file_dates='1' WHERE id=?", (pid,))
+
+
 def cmd_gedcom(book, a):
     people, fams, warn = read_gedcom(a.file)
     with open(a.file, "rb") as f:
@@ -2567,9 +2580,16 @@ def cmd_gedcom(book, a):
                               any(p.get(k) and p[k] != have[x][k] for k in ("birth", "birth_place", "death", "death_place"))][:20]
         need(not other or a.as_new, "TREE_EXISTS", "Another tree file was saved before. Saving this one adds all its people again as separate persons. Ask the user, then use --as-new.")
         for x, p in people.items():
-            keep = {} if p["living"] else {k: p.get(k) for k in ("birth", "birth_place", "death", "death_place", "note")}
+            taken = () if p.get("private") else ("birth", "birth_place") if p["living"] else ("birth", "birth_place", "death", "death_place", "note")
+            keep = {k: p.get(k) for k in taken}
+            if p["living"] and taken:
+                keep["note"] = " ".join(REALLY[k] for k in taken if REALLY[k] in (p.get("note") or "")) or None
             ids[x], fresh = add_person(db, p.get("name") or "?", origin, p.get("sex"), deceased=p["deceased"] and not p["living"], external_id=x, surname=p.get("surname"), **keep)
             new += fresh
+            if taken and not fresh:
+                late_dates(db, ids[x], p, keep)
+            elif taken:
+                db.execute("UPDATE person SET file_dates='1' WHERE id=?", (ids[x],))
             if not fresh and p.get("surname"):          # saved by a version that did not keep it
                 db.execute("UPDATE person SET surname=? WHERE id=? AND surname IS NULL", (p["surname"], ids[x]))
         for f in fams.values():
@@ -2582,6 +2602,8 @@ def cmd_gedcom(book, a):
                 db.execute("UPDATE relation SET married=coalesce(married,?), married_place=coalesce(married_place,?) WHERE kind='spouse' AND a=? AND b=?",
                            (f["married"], f["married_place"], *rel[-1][1:]))
         infer(db)
+    if out["maybe_living"]:
+        out["message"] = f"{out['maybe_living']} of them may still be alive. Their birth dates stay in this book; answers and exports do not show them, and there is no search without the user's yes."
     return dict(out, new=new)
 
 
