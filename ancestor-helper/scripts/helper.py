@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.8.2"
+VERSION = "0.8.4"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured

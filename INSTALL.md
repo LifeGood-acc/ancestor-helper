@@ -8,7 +8,7 @@ The user gave you this repository and asked you to install or update it. Answer 
 2. **Check Python:** `python3 --version` (Windows: `py -3 --version`). It needs 3.9 or newer. Missing? Tell the user; do not install it unasked.
 3. **Choose and fetch the version.** If the user gave no preference, use the current `main` branch. It may include changes released versions do not have yet. Clone into a new temporary directory.
    - Default branch: `git clone --depth 1 --branch main https://github.com/LifeGood-acc/ancestor-helper`
-   - For a specific [release](https://github.com/LifeGood-acc/ancestor-helper/releases), replace `main` with its tag, for example `v0.8.0`. If that tag is unavailable, report it and stop instead of switching versions.
+   - For a specific [release](https://github.com/LifeGood-acc/ancestor-helper/releases), replace `main` with its tag, for example `v0.8.4`. If that tag is unavailable, report it and stop instead of switching versions.
    - In the checkout, record the revision with `git rev-parse --short HEAD`. Never ask for a password or token.
 4. **Copy only the folder `ancestor-helper`** into the personal skill folder of your program. Claude Code: `~/.claude/skills/`. Other programs: look up where yours keeps personal skills.
    - Already there? Compare first. Own changes of the user: show them and ask. Otherwise replace it.

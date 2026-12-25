@@ -8,7 +8,7 @@ Der Nutzer hat dir dieses Repository gegeben und dich um Installation oder Aktua
 2. **Python prüfen:** `python3 --version` (Windows: `py -3 --version`). Version 3.9 oder neuer ist erforderlich. Fehlt Python, sage es dem Nutzer; installiere es nicht ungefragt.
 3. **Version auswählen und abrufen.** Ohne Versionswunsch verwende den aktuellen Hauptzweig `main`. Er kann bereits Änderungen enthalten, die im letzten [Release](https://github.com/LifeGood-acc/ancestor-helper/releases) fehlen. Klone das Repository in einem neuen temporären Ordner.
    - Hauptzweig: `git clone --depth 1 --branch main https://github.com/LifeGood-acc/ancestor-helper`
-   - Für ein bestimmtes Release ersetze `main` durch den gewünschten Tag, zum Beispiel `v0.8.0`. Ist der Tag nicht verfügbar, melde das und wechsle nicht selbstständig auf eine andere Version.
+   - Für ein bestimmtes Release ersetze `main` durch den gewünschten Tag, zum Beispiel `v0.8.4`. Ist der Tag nicht verfügbar, melde das und wechsle nicht selbstständig auf eine andere Version.
    - Halte im geklonten Repository den Stand mit `git rev-parse --short HEAD` fest. Frage nie nach einem Passwort oder Token.
 4. **Nur den Ordner `ancestor-helper`** in den persönlichen Skill-Ordner deines Programms kopieren. Claude Code: `~/.claude/skills/`. Bei anderen Programmen prüfe, wo persönliche Skills gespeichert werden.
    - Bereits vorhanden? Vergleiche zuerst. Eigene Änderungen des Nutzers: zeige sie und frage nach. Andernfalls ersetze den Skill.
