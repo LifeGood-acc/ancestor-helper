@@ -20,7 +20,7 @@ Open a new chat. Replace the placeholders. A name plus a place or approximate ye
 
 > Find the parents of [name] from [place], born around [year]. Use standard settings.
 
-With standard settings, the assistant follows strong and uncertain leads using sources that clearly allow access. The assistant may ask you to do a few things by hand. Requests to offices are a last resort. The initial daily limit is 30 pages per host. You can adjust the settings.
+With standard settings, the assistant follows strong and uncertain leads using sources that clearly allow access. The assistant may ask you to do a few things by hand. Requests to offices are a last resort. A round lasts 15 minutes. There is no page quota: the assistant may turn pages at a human pace, a few within a few seconds. You can adjust the settings.
 
 ## How the local version works
 

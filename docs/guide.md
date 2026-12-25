@@ -6,7 +6,7 @@ This guide covers the local version. Try the [chat instructions](../ancestor-hel
 
 ## How do I start?
 
-Choose **standard settings** to use clearly permitted access only. The assistant follows strong and uncertain leads, may ask you for a few manual steps and proposes contacting an office only as a last resort. The initial limit is 30 pages per host per day. Standard settings grant no extra archive permissions.
+Choose **standard settings** to use clearly permitted access only. The assistant follows strong and uncertain leads, may ask you for a few manual steps and proposes contacting an office only as a last resort. A round lasts 15 minutes, with no page quota and a human reading pace. Standard settings grant no extra archive permissions.
 
 With **custom settings** you choose the scope, source permissions, strength of leads and how much you want to do yourself. For example, you can limit the search to the parents and rule out requests to offices. The assistant asks for missing decisions before starting.
 

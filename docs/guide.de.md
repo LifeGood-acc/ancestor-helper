@@ -6,7 +6,7 @@ Dieser Leitfaden beschreibt die lokale Version. In der [Chat-Fassung](../ancesto
 
 ## Wie beginne ich?
 
-Wähle **Standard**, wenn der Assistent nur eindeutig erlaubte Zugänge nutzen soll. Er verfolgt gute und unsichere Hinweise, bittet dich bei Bedarf um einzelne Handgriffe und schlägt eine Anfrage an ein Amt erst vor, wenn andere Wege ausgeschöpft sind. Die Voreinstellung liegt bei 30 Seiten pro Host und Tag. Der Standard erteilt keine weiteren Archivfreigaben.
+Wähle **Standard**, wenn der Assistent nur eindeutig erlaubte Zugänge nutzen soll. Er verfolgt gute und unsichere Hinweise, bittet dich bei Bedarf um einzelne Handgriffe und schlägt eine Anfrage an ein Amt erst vor, wenn andere Wege ausgeschöpft sind. Eine Runde dauert 15 Minuten, ohne Seitenkontingent und in menschlichem Lesetempo. Der Standard erteilt keine weiteren Archivfreigaben.
 
 Mit **eigenen Einstellungen** bestimmst du Suchumfang, Quellenfreigaben, Stärke der Hinweise und deinen eigenen Aufwand. Du kannst zum Beispiel die Suche auf die Eltern begrenzen und Anfragen ausschließen. Der Assistent fragt fehlende Entscheidungen vor dem Start ab.
 

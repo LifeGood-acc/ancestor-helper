@@ -7,7 +7,7 @@ Usage: python3 -I helper.py --dir FOLDER COMMAND ...   (see --help)
 import argparse, contextlib, csv, datetime as dt, email.utils, hashlib, html, json, os, re, shutil, sqlite3, sys, unicodedata
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 RESULTS = ("found", "not_found", "unreadable", "blocked")
 SEEN = ("original", "index")
 WHY = ("locked", "offline", "unreadable", "forbidden", "paid")      # why a record could not be read or pictured
@@ -17,7 +17,7 @@ LIGHTS = ("green", "yellow", "red", "unknown")
 RED_SITES = ("familysearch.org", "matricula-online.eu", "geni.com")
 RED_BRANDS = ("ancestry", "myheritage")          # every country domain
 SETTINGS = {"mode": "standard", "minutes": "15", "delay_seconds": "0", "error_pause_minutes": "5",
-            "pages_per_day": "30", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "new_sources": "ask", "session_start": ""}
+            "pages_per_day": "none", "scope": "question", "report": "end", "second_backup": "", "requests": "last", "effort": "few", "leads": "", "setup": "open", "forbidden_sites": "never", "new_sources": "ask", "session_start": ""}
 LIVING_YEARS, NOTE_MAX, IMAGE_MAX, RECHECK_DAYS = 95, 1000, 1024 * 1024, 30
 BOOK_PAGES, NOTES_MAX = 500, 20 * 1024 * 1024        # one book or film at a time; pauses and daily limits still apply
 NEAR = 250                      # notes: all words within this many characters
@@ -83,6 +83,7 @@ EXTRA = ("""CREATE TABLE IF NOT EXISTS book_identity(id TEXT PRIMARY KEY)""",
          """CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES person(id), kind TEXT NOT NULL,
   date TEXT NOT NULL, search INTEGER NOT NULL REFERENCES search(id), refuted TEXT, at TEXT NOT NULL)""")
 EVENTS = {"married": 12, "child_baptised": 12, "child_died": 12, "child_married": 24}      # years between birth and event at least
+PARENT_MAX = 60                 # warning only, same ceiling for mother and father; the link is still saved
 HYPO_STATES = ("open", "likely", "refuted", "proven")
 INDEX_KINDS = ("register", "transcription", "tree", "unknown")
 # Added in 0.6.0 and 0.8.0 (search, concluded_from), also to older research books: (table, column).
@@ -891,8 +892,6 @@ def cmd_setting(book, a):
         only_user(a, "This lets the user allow single sites that forbid automated access. Say the risk: the account can be closed.")
     if a.key == "new_sources" and v == "all":
         only_user(a, "One yes for every grey-zone source, also those found later. Say the risk: an archive may block the user's access.")
-    if a.key == "pages_per_day" and (v == "none" or int(v) > 30):
-        only_user(a, "More than 30 pages a day, or no limit, can get the user blocked.")
     with book.write() as db:
         if a.key == "setup" and v == "done":
             need(db.execute("SELECT 1 FROM setting WHERE key='leads'").fetchone(), "LEADS",
@@ -1397,8 +1396,8 @@ def parent_conflicts(parent, child):
         why.append("parent was born in or after the child's birth year")
     elif p is not None and c is not None and c - p < 12:
         why.append("parent was younger than 12 at the child's birth")
-    elif p is not None and c is not None and c - p > 60 and is_woman(parent):
-        why.append("mother was older than 60 at the child's birth")
+    elif p is not None and c is not None and c - p > PARENT_MAX:
+        why.append(f"parent was older than {PARENT_MAX} at the child's birth")
     if death is not None and c is not None and death + 1 < c:
         why.append("parent died more than one year before the child's birth")
     elif death is not None and c is not None and death < c and is_woman(parent):
@@ -1695,7 +1694,7 @@ def cmd_captcha_solved(book, a):
         if a.browser:
             mark = h["captcha"].partition("|")[0] + "|" + ",".join(sorted({a.browser, *captcha_free(h["captcha"])}))
         db.execute("UPDATE host SET captcha=? WHERE host=?", (mark, s["host"]))
-    return dict(message=f"The helper may go on, slowly, with --browser {a.browser}." if a.browser else "The helper may go on, slowly.")
+    return dict(message=f"The helper may go on at a human pace, with --browser {a.browser}." if a.browser else "The helper may go on at a human pace.")
 
 
 def image_set(text):

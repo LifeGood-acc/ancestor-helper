@@ -20,7 +20,7 @@ Installiere den Skill aus https://github.com/LifeGood-acc/ancestor-helper gemä�
 
 > Ich suche die Eltern von [Name] aus [Ort], geboren um [Jahr]. Starte mit Standard.
 
-Im Standardmodus verfolgt der Assistent gute und unsichere Hinweise. Er nutzt eindeutig erlaubte Zugänge und kann dich um einzelne Handgriffe bitten. Anfragen an Ämter kommen erst infrage, wenn andere Wege ausgeschöpft sind. Das Tageslimit beginnt bei 30 Seiten je Host. Du kannst die Einstellungen anpassen.
+Im Standardmodus verfolgt der Assistent gute und unsichere Hinweise. Er nutzt eindeutig erlaubte Zugänge und kann dich um einzelne Handgriffe bitten. Anfragen an Ämter kommen erst infrage, wenn andere Wege ausgeschöpft sind. Eine Runde dauert 15 Minuten. Ein Seitenkontingent gibt es nicht: geblättert wird in menschlichem Tempo, ein paar Seiten in wenigen Sekunden. Du kannst die Einstellungen anpassen.
 
 ## So funktioniert die lokale Version
 

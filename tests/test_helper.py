@@ -118,9 +118,8 @@ class Gate(Base):
     def test_no_day_limit(self):
         self.run_("setting", "delay_seconds", 10)
         q, s = self.case(), self.yellow(); self.expert(s)
-        self.assertEqual(self.code("setting", "pages_per_day", "none"), "ASK_USER")
+        self.assertTrue(self.run_("setting", "pages_per_day", "none")["ok"])
         self.assertEqual(self.code("setting", "delay_seconds", "none"), "BAD_VALUE")
-        self.run_("setting", "pages_per_day", "none", "--user-said-yes")
         for _ in range(8):
             self.assertEqual(self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 10)["pages"], 10)
             self.assertEqual(self.gate(s, q)["code"], "WAIT")
@@ -492,7 +491,7 @@ class Review(Base):
 
     def test_user_must_agree(self):
         self.assertEqual(self.code("setting", "mode", "expert"), "ASK_USER")
-        self.assertEqual(self.code("setting", "pages_per_day", 31), "ASK_USER")
+        self.assertTrue(self.run_("setting", "pages_per_day", 31)["ok"])
         self.assertEqual(self.code("person-add", "--name", "x", "--origin", "u", "--birth", "1990", "--deceased"), "ASK_USER")
         self.assertEqual(self.code("person-add", "--name", "x", "--origin", "u", "--birth", "1990", "--death", "2000"), "ASK_USER")
         p = self.run_("person-add", "--name", "x", "--origin", "u", "--birth", "1990")["id"]
@@ -802,6 +801,7 @@ class Net(Base):
 class BookReading(Base):
     def test_pages_count_wait_and_limit(self):
         self.run_("setting", "delay_seconds", 10)
+        self.run_("setting", "pages_per_day", 30)
         q, s = self.case(), self.yellow()
         self.expert(s)
         r = self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 20)
@@ -824,6 +824,7 @@ class BookReading(Base):
     def test_new_day_and_captcha(self):
         q, s = self.case(), self.yellow()
         self.expert(s)
+        self.run_("setting", "pages_per_day", 30)
         self.run_("gate", "--source", s, "--question", q, "--method", "browser", "--pages", 30)
         self.later(hours=1)
         r = self.gate(s, q)
@@ -1646,7 +1647,7 @@ class Version060(Base):
 
     def test_mother_checks_and_warning_when_linking(self):
         child = self.person("Kind", birth="1850")
-        for k, why in ((dict(birth="1841"), "younger than 12"), (dict(birth="1780", sex="F"), "older than 60"), (dict(birth="1820", death="1849", sex="F"), "mother died")):
+        for k, why in ((dict(birth="1841"), "younger than 12"), (dict(birth="1780", sex="F"), "older than 60"), (dict(birth="1780", sex="M"), "older than 60"), (dict(birth="1820", death="1849", sex="F"), "mother died")):
             r = self.run_("relate", "parent", self.person("P" + k["birth"], **k), child, "--origin", "told by user")
             self.assertEqual(r["warning"], "CONTRADICTION")
             self.assertTrue(any(why in x for x in r["against"]), r)
