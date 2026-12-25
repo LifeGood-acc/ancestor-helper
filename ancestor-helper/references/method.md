@@ -9,7 +9,7 @@ These rules come from real research. Several were learned from the MIT-licensed 
 4. **Search the whole family.** Baptisms, marriages and deaths of all children and siblings.
 5. **Duplicates.** Is the original unreadable or missing? Ask for a second copy, a bishop's or court copy, a microfilm, a civil register.
 
-## People of the last 100 years
+## People of the last 95 years
 Their records are mostly still locked, so work from the newest paper backwards:
 1. **Papers at home:** birth, marriage and death certificates, family register book, refugee or resettlement papers, prayer cards, the back of photos. Ask for these first; one photo is enough. Who is the oldest relative to ask?
 2. **Civil registry:** the death certificate (place of death), then the marriage certificate, often name parents or lead to them. Close relatives can usually order them. Name the office and write the request; say that it may cost a fee.

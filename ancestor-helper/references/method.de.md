@@ -11,7 +11,7 @@ Diese Regeln stammen aus echter Forschung. Einige gehen auf den MIT-lizenzierten
 4. **Die ganze Familie durchsuchen.** Taufen, Trauungen und Sterbefälle aller Kinder und Geschwister.
 5. **Zweitschriften.** Ist das Original unlesbar oder fehlt es? Frage nach einer Zweitschrift, einem bischöflichen oder gerichtlichen Duplikat, einem Mikrofilm oder einem Standesamtsregister.
 
-## Personen der letzten 100 Jahre
+## Personen der letzten 95 Jahre
 Ihre Unterlagen sind überwiegend noch gesperrt; arbeite deshalb vom jüngsten Dokument aus rückwärts:
 1. **Unterlagen zu Hause:** Geburts-, Heirats- und Sterbeurkunden, Familienstammbuch, Flüchtlings- oder Umsiedlungspapiere, Sterbebildchen, Fotorückseiten. Frage zuerst danach; ein Foto genügt. Wer ist der älteste Verwandte, den man fragen kann?
 2. **Standesamt:** Zuerst Sterbeurkunde (Sterbeort), dann Heiratsurkunde; sie nennen häufig die Eltern oder führen zu ihnen. Nahe Angehörige können sie meist anfordern. Nenne das zuständige Amt und verfasse die Anfrage; weise auf mögliche Gebühren hin.
